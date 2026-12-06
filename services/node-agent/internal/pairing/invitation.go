@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -29,8 +30,6 @@ type Invitation struct {
 	CreatedAtUTC time.Time `json:"created_at_utc"`
 	ExpiresAtUTC time.Time `json:"expires_at_utc"`
 	AuthorityKey []byte    `json:"authority_public_key"`
-		Endpoint string `json:"endpoint,omitempty"`
-		Port int `json:"port,omitempty"`
 	Signature    []byte    `json:"signature"`
 	Endpoint     string    `json:"endpoint,omitempty"`
 	Port         int       `json:"port,omitempty"`
@@ -523,9 +522,14 @@ func signingPayload(invitation Invitation) ([]byte, error) {
 		CreatedAtUTC time.Time `json:"created_at_utc"`
 		ExpiresAtUTC time.Time `json:"expires_at_utc"`
 		AuthorityKey []byte    `json:"authority_public_key"`
+		Endpoint     string    `json:"endpoint,omitempty"`
+		Port         int       `json:"port,omitempty"`
 	}{
-		ID: invitation.ID, ClusterID: invitation.ClusterID, Token: invitation.Token,
-		CreatedAtUTC: invitation.CreatedAtUTC, ExpiresAtUTC: invitation.ExpiresAtUTC,
+		ID: invitation.ID,
+		ClusterID: invitation.ClusterID,
+		Token: invitation.Token,
+		CreatedAtUTC: invitation.CreatedAtUTC,
+		ExpiresAtUTC: invitation.ExpiresAtUTC,
 		AuthorityKey: invitation.AuthorityKey,
 		Endpoint: invitation.Endpoint,
 		Port: invitation.Port,

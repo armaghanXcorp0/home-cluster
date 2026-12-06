@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
-
-	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 )
 
 func NewAuthorityFromPrivateKey(clusterID string, privateKey ed25519.PrivateKey) (*Authority, error) {
