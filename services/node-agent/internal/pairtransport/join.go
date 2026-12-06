@@ -1,0 +1,318 @@
+package pairtransport
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
+)
+
+const (
+	joinStateFile = "pending-join.json"
+	membershipFile = "device-membership.json"
+)
+
+type JoinStatus struct {
+	Status string `json:"status"`
+	RequestID string `json:"request_id,omitempty"`
+	ClusterID string `json:"cluster_id,omitempty"`
+	DeviceID string `json:"device_id,omitempty"`
+	DeviceName string `json:"device_name,omitempty"`
+	Membership *pairing.MembershipCertificate `json:"membership,omitempty"`
+}
+
+type joinState struct {
+	Invitation pairing.Invitation `json:"invitation"`
+	RequestID string `json:"request_id"`
+	DeviceID string `json:"device_id"`
+	DeviceName string `json:"device_name"`
+	PrivateKey []byte `json:"device_private_key"`
+	SubmittedAt time.Time `json:"submitted_at_utc"`
+}
+
+type memberState struct {
+	ClusterID string `json:"cluster_id"`
+	DeviceID string `json:"device_id"`
+	DeviceName string `json:"device_name"`
+	PrivateKey []byte `json:"device_private_key"`
+	CertificateDER []byte `json:"certificate_der"`
+	AuthorityDER []byte `json:"authority_der"`
+	JoinedAtUTC time.Time `json:"joined_at_utc"`
+}
+
+func localConfigDirectory() (string, error) {
+	root, err := os.UserConfigDir()
+	if err != nil { return "", fmt.Errorf("resolve user configuration directory: %w", err) }
+	path := filepath.Join(root, "com.homecluster.desktop")
+	if err := os.MkdirAll(path, 0o700); err != nil { return "", fmt.Errorf("create HomeCluster configuration directory: %w", err) }
+	return path, nil
+}
+
+func secureWrite(path string, raw []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil { return err }
+	if _, err := file.Write(raw); err != nil { _ = file.Close(); return err }
+	if err := file.Sync(); err != nil { _ = file.Close(); return err }
+	if err := file.Close(); err != nil { return err }
+	return os.Chmod(path, 0o600)
+}
+
+func newPinnedClient(invitation pairing.Invitation) (*http.Client, error) {
+	if invitation.Endpoint == "" || invitation.Port < 1 || invitation.Port > 65535 {
+		return nil, errors.New("invitation does not contain a valid enrollment endpoint")
+	}
+	if net.ParseIP(invitation.Endpoint) != nil || strings.ContainsAny(invitation.Endpoint, ":[]/\\ ") {
+		return nil, errors.New("invitation endpoint must be a DNS hostname")
+	}
+	expectedAuthority := append(ed25519.PublicKey(nil), invitation.AuthorityKey...)
+	tlsConfig := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ServerName: invitation.Endpoint,
+		InsecureSkipVerify: true, // custom verifier pins the chain to the signed invitation key
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			return pairing.VerifyServerCertificate(rawCerts, expectedAuthority, invitation.Endpoint, time.Now())
+		},
+	}
+	transport := &http.Transport{
+		TLSClientConfig: tlsConfig,
+		Proxy: nil,
+		MaxIdleConns: 2,
+		IdleConnTimeout: 10 * time.Second,
+		TLSHandshakeTimeout: 5 * time.Second,
+		ResponseHeaderTimeout: 8 * time.Second,
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}, nil
+}
+
+func StartJoin(ctx context.Context, invitationJSON, deviceName string) (JoinStatus, error) {
+	deviceName = strings.TrimSpace(deviceName)
+	if len([]byte(deviceName)) == 0 || len([]byte(deviceName)) > pairing.MaxDeviceNameBytes {
+		return JoinStatus{}, errors.New("computer name must contain between 1 and 96 bytes")
+	}
+	if len(invitationJSON) == 0 || len(invitationJSON) > 16<<10 {
+		return JoinStatus{}, errors.New("invitation data is missing or too large")
+	}
+	var invitation pairing.Invitation
+	if err := json.Unmarshal([]byte(invitationJSON), &invitation); err != nil {
+		return JoinStatus{}, errors.New("invitation data is not valid HomeCluster JSON")
+	}
+	if err := pairing.VerifyInvitation(invitation, ed25519.PublicKey(invitation.AuthorityKey), time.Now()); err != nil {
+		return JoinStatus{}, fmt.Errorf("invitation verification failed: %w", err)
+	}
+
+	configDir, err := localConfigDirectory()
+	if err != nil { return JoinStatus{}, err }
+	pendingPath := filepath.Join(configDir, joinStateFile)
+	if _, err := os.Lstat(pendingPath); err == nil {
+		return JoinStatus{}, errors.New("this computer already has a pending HomeCluster join request")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return JoinStatus{}, fmt.Errorf("inspect pending join state: %w", err)
+	}
+	if _, err := os.Lstat(filepath.Join(configDir, membershipFile)); err == nil {
+		return JoinStatus{}, errors.New("this computer is already registered as a HomeCluster member")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return JoinStatus{}, fmt.Errorf("inspect existing membership: %w", err)
+	}
+
+	publicKey, privateKey, err := pairing.GenerateDeviceIdentity()
+	if err != nil { return JoinStatus{}, err }
+	deviceIDBytes := make([]byte, 16)
+	if _, err := rand.Read(deviceIDBytes); err != nil {
+		return JoinStatus{}, fmt.Errorf("generate device identity: %w", err)
+	}
+	deviceID := base64.RawURLEncoding.EncodeToString(deviceIDBytes)
+	proof, err := pairing.BuildProof(invitation, deviceID, privateKey)
+	if err != nil { return JoinStatus{}, err }
+
+	requestBody, err := json.Marshal(pairing.PairingRequest{
+		InvitationID: invitation.ID,
+		ClusterID: invitation.ClusterID,
+		Token: invitation.Token,
+		DeviceID: deviceID,
+		DeviceName: deviceName,
+		DevicePublicKey: publicKey,
+		ProofSignature: proof,
+	})
+	if err != nil { return JoinStatus{}, err }
+
+	client, err := newPinnedClient(invitation)
+	if err != nil { return JoinStatus{}, err }
+	defer client.CloseIdleConnections()
+
+	endpoint := url.URL{
+		Scheme: "https",
+		Host: net.JoinHostPort(invitation.Endpoint, fmt.Sprint(invitation.Port)),
+		Path: "/v1/enroll/request",
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(requestBody))
+	if err != nil { return JoinStatus{}, err }
+	req.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(req)
+	if err != nil { return JoinStatus{}, fmt.Errorf("connect to the invited HomeCluster controller: %w", err) }
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusAccepted {
+		detail, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
+		return JoinStatus{}, fmt.Errorf("controller rejected the join request (%s): %s", response.Status, strings.TrimSpace(string(detail)))
+	}
+	var pending pairing.PendingDevice
+	if err := json.NewDecoder(io.LimitReader(response.Body, 8<<10)).Decode(&pending); err != nil {
+		return JoinStatus{}, fmt.Errorf("decode join request response: %w", err)
+	}
+	if pending.RequestID == "" || pending.DeviceID != deviceID {
+		return JoinStatus{}, errors.New("controller returned an invalid join request reference")
+	}
+
+	state := joinState{
+		Invitation: invitation,
+		RequestID: pending.RequestID,
+		DeviceID: deviceID,
+		DeviceName: deviceName,
+		PrivateKey: append([]byte(nil), privateKey...),
+		SubmittedAt: time.Now().UTC(),
+	}
+	rawState, err := json.MarshalIndent(state, "", "  ")
+	if err != nil { return JoinStatus{}, err }
+	if err := secureWrite(pendingPath, rawState); err != nil {
+		return JoinStatus{}, fmt.Errorf("save pending join state: %w", err)
+	}
+	return JoinStatus{
+		Status: "pending",
+		RequestID: pending.RequestID,
+		ClusterID: invitation.ClusterID,
+		DeviceID: deviceID,
+		DeviceName: deviceName,
+	}, nil
+}
+
+type enrollmentStatusResponse struct {
+	Status string `json:"status"`
+	Membership *pairing.MembershipCertificate `json:"membership"`
+}
+
+func CheckJoin(ctx context.Context) (JoinStatus, error) {
+	configDir, err := localConfigDirectory()
+	if err != nil { return JoinStatus{}, err }
+	pendingPath := filepath.Join(configDir, joinStateFile)
+	info, err := os.Lstat(pendingPath)
+	if err != nil { return JoinStatus{}, errors.New("there is no pending HomeCluster join request on this computer") }
+	if !info.Mode().IsRegular() { return JoinStatus{}, errors.New("pending join state is not a regular file") }
+	if err := securefile.CheckPrivateFile(info); err != nil { return JoinStatus{}, err }
+	raw, err := os.ReadFile(pendingPath)
+	if err != nil { return JoinStatus{}, fmt.Errorf("read pending join state: %w", err) }
+	var state joinState
+	if err := json.Unmarshal(raw, &state); err != nil { return JoinStatus{}, errors.New("pending join state is invalid") }
+
+	client, err := newPinnedClient(state.Invitation)
+	if err != nil { return JoinStatus{}, err }
+	defer client.CloseIdleConnections()
+	endpoint := url.URL{
+		Scheme: "https",
+		Host: net.JoinHostPort(state.Invitation.Endpoint, fmt.Sprint(state.Invitation.Port)),
+		Path: "/v1/enroll/status/" + url.PathEscape(state.RequestID),
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil { return JoinStatus{}, err }
+	req.Header.Set("Authorization", "Bearer "+state.Invitation.Token)
+	response, err := client.Do(req)
+	if err != nil { return JoinStatus{}, fmt.Errorf("check owner approval: %w", err) }
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		detail, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
+		return JoinStatus{}, fmt.Errorf("controller could not return the join status (%s): %s", response.Status, strings.TrimSpace(string(detail)))
+	}
+	var result enrollmentStatusResponse
+	if err := json.NewDecoder(io.LimitReader(response.Body, 16<<10)).Decode(&result); err != nil {
+		return JoinStatus{}, errors.New("controller returned an invalid join status")
+	}
+	status := JoinStatus{
+		Status: result.Status,
+		RequestID: state.RequestID,
+		ClusterID: state.Invitation.ClusterID,
+		DeviceID: state.DeviceID,
+		DeviceName: state.DeviceName,
+	}
+	switch result.Status {
+	case "pending":
+		return status, nil
+	case "approved":
+		if result.Membership == nil { return JoinStatus{}, errors.New("controller approval response did not include a membership certificate") }
+		if err := persistMembership(configDir, state, *result.Membership); err != nil { return JoinStatus{}, err }
+		status.Membership = result.Membership
+		_ = os.Remove(pendingPath)
+		return status, nil
+	case "rejected", "expired":
+		_ = os.Remove(pendingPath)
+		return status, nil
+	default:
+		return JoinStatus{}, fmt.Errorf("controller returned unknown join status %q", result.Status)
+	}
+}
+
+func persistMembership(configDir string, state joinState, membership pairing.MembershipCertificate) error {
+	if membership.ClusterID != state.Invitation.ClusterID || membership.DeviceID != state.DeviceID {
+		return errors.New("membership certificate does not match this join request")
+	}
+	if len(state.PrivateKey) != ed25519.PrivateKeySize {
+		return errors.New("saved device private key is invalid")
+	}
+	root, err := x509.ParseCertificate(membership.AuthorityDER)
+	if err != nil { return fmt.Errorf("parse membership authority certificate: %w", err) }
+	rootPublic, ok := root.PublicKey.(ed25519.PublicKey)
+	if !ok || !rootPublic.Equal(ed25519.PublicKey(state.Invitation.AuthorityKey)) {
+		return errors.New("membership authority does not match the invitation authority")
+	}
+	leaf, err := x509.ParseCertificate(membership.CertificateDER)
+	if err != nil { return fmt.Errorf("parse membership certificate: %w", err) }
+	if err := leaf.CheckSignatureFrom(root); err != nil { return fmt.Errorf("verify membership certificate signature: %w", err) }
+	if leaf.Subject.CommonName != state.DeviceID {
+		return errors.New("membership certificate belongs to another device")
+	}
+	devicePublic := ed25519.PrivateKey(state.PrivateKey).Public().(ed25519.PublicKey)
+	if !devicePublic.Equal(leaf.PublicKey) {
+		return errors.New("membership certificate public key does not match this device")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots: roots,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		CurrentTime: time.Now(),
+	}); err != nil {
+		return fmt.Errorf("verify issued membership certificate: %w", err)
+	}
+	member := memberState{
+		ClusterID: state.Invitation.ClusterID,
+		DeviceID: state.DeviceID,
+		DeviceName: state.DeviceName,
+		PrivateKey: append([]byte(nil), state.PrivateKey...),
+		CertificateDER: append([]byte(nil), membership.CertificateDER...),
+		AuthorityDER: append([]byte(nil), membership.AuthorityDER...),
+		JoinedAtUTC: time.Now().UTC(),
+	}
+	raw, err := json.MarshalIndent(member, "", "  ")
+	if err != nil { return err }
+	path := filepath.Join(configDir, membershipFile)
+	if err := secureWrite(path, raw); err != nil { return fmt.Errorf("save device membership: %w", err) }
+	return nil
+}
