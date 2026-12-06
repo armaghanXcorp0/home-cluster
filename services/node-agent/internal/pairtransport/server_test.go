@@ -65,7 +65,7 @@ func TestEnrollmentRequestWaitsForOwnerApproval(t *testing.T) {
 	if !authority.IsDeviceActive("joining-device") {
 		t.Fatal("approved device should become active")
 	}
-	if _, err := authority.EnrollmentStatus(pending.RequestID, "wrong-token"); err == nil {
+	if _, _, err := authority.EnrollmentStatus(pending.RequestID, "wrong-token"); err == nil {
 		t.Fatal("wrong enrollment token must not retrieve issued membership certificate")
 	}
 }
