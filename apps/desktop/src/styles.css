@@ -280,3 +280,7 @@ button:disabled { cursor: not-allowed; }
 .service-check-button { min-height: 33px; padding: 0 11px; font-size: 9px; }
 .service-check-button:disabled { opacity: .65; }
 .agent-error { margin: -3px 0 12px 43px; color: #b66b4f; font-size: 9px; line-height: 1.5; }
+
+.integration-notice--ready { border-color: #dcefe7; background: #f4fbf7; }
+.integration-notice--ready strong { color: #39785f; }
+.integration-notice--ready p { color: #719886; }

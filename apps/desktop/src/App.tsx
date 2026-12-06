@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 type Screen = "overview" | "create" | "join";
 type AgentHealth = { status: string; protocol: string; agent_version: string; server_time_utc: string };
 type HostInventory = { hostname: string; operating_system: string; architecture: string; logical_processors: number; collected_at_utc: string };
+type ClusterMetadata = { id: string; name: string; controller_id: string; created_at_utc: string };
+type ClusterState = { configured: boolean; cluster: ClusterMetadata | null };
 
 function BrandMark() {
   return (
@@ -29,6 +31,9 @@ function App() {
   const [agentHost, setAgentHost] = useState<HostInventory | null>(null);
   const [agentVersion, setAgentVersion] = useState("");
   const [agentError, setAgentError] = useState("");
+  const [clusterState, setClusterState] = useState<ClusterState | null>(null);
+  const [creatingCluster, setCreatingCluster] = useState(false);
+  const [createError, setCreateError] = useState("");
 
   const checkAgent = async () => {
     setAgentState("checking");
@@ -36,11 +41,13 @@ function App() {
     try {
       const health = await invoke<AgentHealth>("agent_health");
       const inventory = await invoke<HostInventory>("agent_inventory");
+      const localCluster = await invoke<ClusterState>("get_cluster");
       if (health.status !== "ok" || health.protocol !== "homecluster.local.v1") {
         throw new Error("The local agent returned an incompatible status.");
       }
       setAgentVersion(health.agent_version);
       setAgentHost(inventory);
+      setClusterState(localCluster);
       setAgentState("connected");
     } catch (error) {
       setAgentHost(null);
@@ -49,7 +56,23 @@ function App() {
     }
   };
 
+  const createLocalCluster = async () => {
+    setCreatingCluster(true);
+    setCreateError("");
+    try {
+      const created = await invoke<ClusterState>("create_cluster", { name: clusterName.trim() });
+      setClusterState(created);
+      setShowCreateReview(false);
+      setScreen("overview");
+    } catch (error) {
+      setCreateError(typeof error === "string" ? error : "Cluster could not be created. Check that the local agent is running, then try again.");
+    } finally {
+      setCreatingCluster(false);
+    }
+  };
+
   const openCreate = () => {
+    setCreateError("");
     setClusterName("My HomeCluster");
     setShowCreateReview(false);
     setScreen("create");
@@ -172,19 +195,19 @@ function App() {
                 <div className="eyebrow">LIVE OVERVIEW</div>
                 <h2>Your network at a glance</h2>
               </div>
-              <div className="not-connected"><StatusDot tone="warning" /> Cluster not set up</div>
+              <div className="not-connected"><StatusDot tone={clusterState?.configured ? "success" : "warning"} /> {clusterState?.configured ? "Cluster ready" : "Cluster not set up"}</div>
             </section>
 
             <section className="metric-grid" aria-label="Cluster metrics">
               <article className="metric-card">
                 <div className="metric-card-top"><span>CONNECTED COMPUTERS</span><span className="metric-icon metric-icon--blue">▦</span></div>
-                <strong className="metric-value">—</strong>
-                <p>Waiting for the node service</p>
+                <strong className="metric-value">{agentState === "connected" ? "1" : "—"}</strong>
+                <p>{agentState === "connected" ? "This computer is connected locally" : "Waiting for the node service"}</p>
               </article>
               <article className="metric-card">
                 <div className="metric-card-top"><span>AVAILABLE COMPUTE</span><span className="metric-icon metric-icon--violet">⌁</span></div>
-                <strong className="metric-value">—</strong>
-                <p>Per-device capacity will appear here</p>
+                <strong className="metric-value">{agentState === "connected" && agentHost ? agentHost.logical_processors : "—"}</strong>
+                <p>{agentState === "connected" ? "Logical processors on this computer" : "Per-device capacity will appear here"}</p>
               </article>
               <article className="metric-card">
                 <div className="metric-card-top"><span>SHARED STORAGE</span><span className="metric-icon metric-icon--teal">▤</span></div>
@@ -200,13 +223,13 @@ function App() {
                     <div className="eyebrow">GETTING STARTED</div>
                     <h2>Build your cluster in a few steps</h2>
                   </div>
-                  <span className="step-count">0 of 4</span>
+                  <span className="step-count">{clusterState?.configured ? "1 of 4" : "0 of 4"}</span>
                 </div>
                 <div className="setup-list">
                   <div className="setup-step">
                     <span className="step-number">1</span>
-                    <div><strong>Choose how to get started</strong><p>Create a new cluster or join one that already exists.</p></div>
-                    <span className="step-state">UP NEXT</span>
+                    <div><strong>{clusterState?.configured ? "Cluster created" : "Choose how to get started"}</strong><p>{clusterState?.configured ? clusterState.cluster?.name : "Create a new cluster or join one that already exists."}</p></div>
+                    {!clusterState?.configured && <span className="step-state">UP NEXT</span>}
                   </div>
                   <div className="setup-step setup-step--pending">
                     <span className="step-number">2</span>
@@ -242,7 +265,7 @@ function App() {
                 {agentError && <p className="agent-error" role="status">{agentError}</p>}
                 <div className="service-footnote">
                   <span className="info-icon">i</span>
-                  {agentState === "connected" ? "This computer inventory is real. No other cluster devices are connected yet." : "No computer has been added and no hardware metrics are being simulated."}
+                  {clusterState?.configured ? "Cluster identity and signing key are saved locally. Other computers still need to pair." : agentState === "connected" ? "This computer inventory is real. Create a cluster to save this computer as its first node." : "No computer has been added and no hardware metrics are being simulated."}
                 </div>
               </article>
             </section>
@@ -291,19 +314,27 @@ function App() {
                 <>
                   <div className="flow-card-heading">
                     <span className="flow-step-label">STEP 2 OF 4 · REVIEW</span>
-                    <h2>Your cluster details</h2>
-                    <p>This is a draft setup. Nothing has been created on this computer yet.</p>
+                    <h2>Ready to create this cluster?</h2>
+                    <p>The cluster identity and signing key will be created on this computer and saved in your user configuration.</p>
                   </div>
                   <div className="review-row"><span>Cluster name</span><strong>{clusterName.trim()}</strong></div>
-                  <div className="review-row"><span>First computer</span><strong>Will be detected by the node service</strong></div>
+                  <div className="review-row"><span>First computer</span><strong>{agentHost?.hostname ?? "Not connected"}</strong></div>
                   <div className="review-row"><span>Network access</span><strong>Private local network</strong></div>
-                  <div className="integration-notice">
-                    <StatusDot tone="warning" />
-                    <div><strong>Background service not connected</strong><p>Cluster creation will be enabled after the desktop app is connected to the Go node agent. This build will not create a fake cluster or show a false success message.</p></div>
-                  </div>
+                  {agentState === "connected" ? (
+                    <div className="integration-notice integration-notice--ready">
+                      <StatusDot tone="success" />
+                      <div><strong>Local agent connected</strong><p>HomeCluster can now save the cluster identity and signing key on this computer.</p></div>
+                    </div>
+                  ) : (
+                    <div className="integration-notice">
+                      <StatusDot tone="warning" />
+                      <div><strong>Connect the local agent first</strong><p>Return to the overview, start the HomeCluster agent and select “Check agent connection”.</p></div>
+                    </div>
+                  )}
+                  {createError && <p className="agent-error" role="alert">{createError}</p>}
                   <div className="flow-actions">
-                    <button className="button button--secondary" onClick={() => setShowCreateReview(false)}>Back</button>
-                    <button className="button button--disabled" disabled title="Waiting for the node-agent integration">Create cluster <span>Not available yet</span></button>
+                    <button className="button button--secondary" onClick={() => setShowCreateReview(false)} disabled={creatingCluster}>Back</button>
+                    <button className={agentState === "connected" ? "button button--primary" : "button button--disabled"} disabled={agentState !== "connected" || creatingCluster} onClick={() => void createLocalCluster()}>{creatingCluster ? "Creating…" : "Create cluster"} <span className="button-arrow">→</span></button>
                   </div>
                 </>
               )}
