@@ -2,6 +2,7 @@
 
 ## Commands
 Run from this directory:
+`go mod tidy`
 `go test ./...`
 `go run ./cmd/homecluster-agent inventory`
 `go run ./cmd/homecluster-agent serve`

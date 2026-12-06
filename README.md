@@ -25,7 +25,8 @@ From root:
 
 Agent:
 `cd services/node-agent`
-`go test ./...`
+`go mod tidy
+go test ./...`
 `go run ./cmd/homecluster-agent inventory`
 `go run ./cmd/homecluster-agent serve`
 `go run ./cmd/homecluster-agent discover --seconds 5`

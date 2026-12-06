@@ -100,6 +100,7 @@ Build output and package formats depend on the host OS and installed packaging p
 From the repository root:
 
     cd services/node-agent
+    go mod tidy
     go test ./...
     go run ./cmd/homecluster-agent inventory
     go run ./cmd/homecluster-agent version

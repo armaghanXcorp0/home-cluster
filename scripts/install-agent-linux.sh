@@ -12,6 +12,7 @@ command -v go >/dev/null 2>&1 || { echo "Go is required. Install the supported G
 mkdir -p "$BIN_DIR" "$UNIT_DIR"
 (
   cd "$AGENT_DIR"
+  go mod tidy
   go build -trimpath -o "$BINARY" ./cmd/homecluster-agent
 )
 chmod 0755 "$BINARY"
