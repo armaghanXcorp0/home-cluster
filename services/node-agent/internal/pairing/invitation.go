@@ -404,12 +404,20 @@ func (a *Authority) EnrollmentStatus(requestID, token string) (string, *Membersh
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if request, ok := a.pendingRequest[requestID]; ok {
-		if !a.now().Before(request.expires) { return "expired", nil, errors.New("pairing request has expired") }
+		if !a.now().Before(request.expires) {
+		delete(a.pendingRequest, requestID)
+		_ = a.saveLocked()
+		return "expired", nil, nil
+	}
 		if hash != request.tokenHash { return "", nil, errors.New("enrollment token is invalid") }
 		return "pending", nil, nil
 	}
 	result, ok := a.completed[requestID]
-	if !ok || !a.now().Before(result.expires) { return "expired", nil, errors.New("pairing result is unavailable or expired") }
+	if !ok || !a.now().Before(result.expires) {
+		delete(a.completed, requestID)
+		_ = a.saveLocked()
+		return "expired", nil, nil
+	}
 	if hash != result.tokenHash { return "", nil, errors.New("enrollment token is invalid") }
 	if result.certificate == nil { return result.status, nil, nil }
 	copy := *result.certificate
