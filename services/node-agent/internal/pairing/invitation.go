@@ -109,7 +109,7 @@ func NewAuthority(clusterID string) (*Authority, error) {
 	if clusterID == "" || len(clusterID) > 128 {
 		return nil, errors.New("cluster ID must contain between 1 and 128 characters")
 	}
-	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generate cluster authority key: %w", err)
 	}
