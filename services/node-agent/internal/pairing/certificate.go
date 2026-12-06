@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net"
 	"strings"
-	"crypto/x509/pkix"
 	"math/big"
 	"time"
 )
