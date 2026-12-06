@@ -6,35 +6,40 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 )
 
 const (
 	InvitationLifetime = 5 * time.Minute
+	ApprovalLifetime   = 10 * time.Minute
 	MaxDeviceNameBytes = 96
 )
 
 type Invitation struct {
-	ID              string    `json:"id"`
-	ClusterID       string    `json:"cluster_id"`
-	Token           string    `json:"token"`
-	CreatedAtUTC    time.Time `json:"created_at_utc"`
-	ExpiresAtUTC    time.Time `json:"expires_at_utc"`
-	AuthorityKey    []byte    `json:"authority_public_key"`
-	Signature       []byte    `json:"signature"`
+	ID           string    `json:"id"`
+	ClusterID    string    `json:"cluster_id"`
+	Token        string    `json:"token"`
+	CreatedAtUTC time.Time `json:"created_at_utc"`
+	ExpiresAtUTC time.Time `json:"expires_at_utc"`
+	AuthorityKey []byte    `json:"authority_public_key"`
+	Signature    []byte    `json:"signature"`
 }
 
 type PairingRequest struct {
-	InvitationID   string `json:"invitation_id"`
-	ClusterID      string `json:"cluster_id"`
-	Token          string `json:"token"`
-	DeviceID       string `json:"device_id"`
-	DeviceName     string `json:"device_name"`
+	InvitationID    string `json:"invitation_id"`
+	ClusterID       string `json:"cluster_id"`
+	Token           string `json:"token"`
+	DeviceID        string `json:"device_id"`
+	DeviceName      string `json:"device_name"`
 	DevicePublicKey []byte `json:"device_public_key"`
-	ProofSignature []byte `json:"proof_signature"`
+	ProofSignature  []byte `json:"proof_signature"`
 }
 
 type MembershipCertificate struct {
@@ -44,18 +49,60 @@ type MembershipCertificate struct {
 	AuthorityDER   []byte `json:"authority_der"`
 }
 
+type PendingDevice struct {
+	RequestID    string    `json:"request_id"`
+	DeviceID     string    `json:"device_id"`
+	DeviceName   string    `json:"device_name"`
+	RequestedUTC time.Time `json:"requested_at_utc"`
+	ExpiresAtUTC time.Time `json:"expires_at_utc"`
+}
+
 type pendingInvitation struct {
 	tokenHash [32]byte
 	expires   time.Time
 }
 
+type pendingDeviceRequest struct {
+	deviceID        string
+	deviceName      string
+	devicePublicKey ed25519.PublicKey
+	tokenHash       [32]byte
+	requestedAt     time.Time
+	expires         time.Time
+}
+
+type persistedInvitation struct {
+	TokenHash string    `json:"token_hash"`
+	Expires   time.Time `json:"expires_at_utc"`
+}
+
+type persistedRequest struct {
+	DeviceID        string    `json:"device_id"`
+	DeviceName      string    `json:"device_name"`
+	DevicePublicKey []byte    `json:"device_public_key"`
+	TokenHash       string    `json:"token_hash"`
+	RequestedAt     time.Time `json:"requested_at_utc"`
+	Expires         time.Time `json:"expires_at_utc"`
+}
+
+type persistedState struct {
+	PendingInvitations map[string]persistedInvitation     `json:"pending_invitations"`
+	PendingRequests    map[string]persistedRequest        `json:"pending_requests"`
+	Members            map[string]MembershipCertificate  `json:"members"`
+	Revoked             map[string]bool                    `json:"revoked"`
+}
+
 type Authority struct {
-	mu        sync.Mutex
-	clusterID string
-	private   ed25519.PrivateKey
-	public    ed25519.PublicKey
-	pending   map[string]pendingInvitation
-	now       func() time.Time
+	mu             sync.Mutex
+	clusterID      string
+	private        ed25519.PrivateKey
+	public         ed25519.PublicKey
+	pending        map[string]pendingInvitation
+	pendingRequest map[string]pendingDeviceRequest
+	members        map[string]MembershipCertificate
+	revoked        map[string]bool
+	statePath      string
+	now            func() time.Time
 }
 
 func NewAuthority(clusterID string) (*Authority, error) {
@@ -66,21 +113,66 @@ func NewAuthority(clusterID string) (*Authority, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generate cluster authority key: %w", err)
 	}
+	return newAuthority(clusterID, privateKey), nil
+}
+
+func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
+	privateCopy := append(ed25519.PrivateKey(nil), privateKey...)
+	public := append(ed25519.PublicKey(nil), privateCopy.Public().(ed25519.PublicKey)...)
 	return &Authority{
-		clusterID: clusterID,
-		private:   privateKey,
-		public:    publicKey,
-		pending:   make(map[string]pendingInvitation),
-		now:       time.Now,
-	}, nil
+		clusterID:      clusterID,
+		private:        privateCopy,
+		public:         public,
+		pending:        make(map[string]pendingInvitation),
+		pendingRequest: make(map[string]pendingDeviceRequest),
+		members:        make(map[string]MembershipCertificate),
+		revoked:        make(map[string]bool),
+		now:            time.Now,
+	}
 }
 
 func (a *Authority) PublicKey() ed25519.PublicKey {
 	return append(ed25519.PublicKey(nil), a.public...)
 }
 
-// CreateInvitation returns the one-time token exactly once. The caller must
-// display it only to the cluster owner and must not write it to logs.
+// VerifyInvitation confirms the out-of-band invitation was signed by the
+// expected cluster authority and is still within its validity window.
+func VerifyInvitation(invitation Invitation, expectedAuthority ed25519.PublicKey, now time.Time) error {
+	if len(expectedAuthority) != ed25519.PublicKeySize || len(invitation.AuthorityKey) != ed25519.PublicKeySize {
+		return errors.New("invitation authority key is invalid")
+	}
+	if !ed25519.PublicKey(invitation.AuthorityKey).Equal(expectedAuthority) {
+		return errors.New("invitation authority does not match the trusted cluster")
+	}
+	if invitation.ID == "" || invitation.ClusterID == "" || len(invitation.Token) < 32 {
+		return errors.New("invitation is incomplete")
+	}
+	if _, err := base64.RawURLEncoding.DecodeString(invitation.Token); err != nil {
+		return errors.New("invitation token is malformed")
+	}
+	if !now.Before(invitation.ExpiresAtUTC) || invitation.CreatedAtUTC.After(now.Add(time.Minute)) {
+		return errors.New("invitation has expired or has an invalid creation time")
+	}
+	payload, err := signingPayload(invitation)
+	if err != nil {
+		return err
+	}
+	if len(invitation.Signature) != ed25519.SignatureSize || !ed25519.Verify(expectedAuthority, payload, invitation.Signature) {
+		return errors.New("invitation signature is invalid")
+	}
+	return nil
+}
+
+func GenerateDeviceIdentity() (ed25519.PublicKey, ed25519.PrivateKey, error) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate device identity: %w", err)
+	}
+	return public, private, nil
+}
+
+// CreateInvitation returns a short-lived one-time token exactly once. The
+// caller must display it to the intended joining user and never log it.
 func (a *Authority) CreateInvitation() (Invitation, error) {
 	idBytes := make([]byte, 16)
 	tokenBytes := make([]byte, 32)
@@ -99,7 +191,6 @@ func (a *Authority) CreateInvitation() (Invitation, error) {
 		ExpiresAtUTC: now.Add(InvitationLifetime),
 		AuthorityKey: append([]byte(nil), a.public...),
 	}
-
 	payload, err := signingPayload(invitation)
 	if err != nil {
 		return Invitation{}, err
@@ -108,73 +199,248 @@ func (a *Authority) CreateInvitation() (Invitation, error) {
 
 	tokenHash := sha256.Sum256([]byte(invitation.Token))
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.pending[invitation.ID] = pendingInvitation{tokenHash: tokenHash, expires: invitation.ExpiresAtUTC}
-	a.mu.Unlock()
+	if err := a.saveLocked(); err != nil {
+		delete(a.pending, invitation.ID)
+		return Invitation{}, fmt.Errorf("persist pairing invitation: %w", err)
+	}
 	return invitation, nil
 }
 
-// BuildProof signs the invitation/device binding using the joining device's
+// BuildProof signs the invitation/device binding with the joining device's
 // private key. The private key never leaves the joining computer.
 func BuildProof(invitation Invitation, deviceID string, privateKey ed25519.PrivateKey) ([]byte, error) {
 	if len(privateKey) != ed25519.PrivateKeySize {
 		return nil, errors.New("invalid joining-device private key")
 	}
+	if err := VerifyInvitation(invitation, ed25519.PublicKey(invitation.AuthorityKey), time.Now()); err != nil {
+		return nil, err
+	}
+	if deviceID == "" || len(deviceID) > 128 {
+		return nil, errors.New("device ID must contain between 1 and 128 bytes")
+	}
 	return ed25519.Sign(privateKey, requestPayload(invitation.ID, invitation.ClusterID, deviceID, invitation.Token)), nil
 }
 
-func (a *Authority) Approve(request PairingRequest) (MembershipCertificate, error) {
+// RequestPairing validates the one-time invitation and proof of possession,
+// then queues the device for owner approval. It does not issue a certificate.
+func (a *Authority) RequestPairing(request PairingRequest) (PendingDevice, error) {
 	if request.ClusterID != a.clusterID {
-		return MembershipCertificate{}, errors.New("invitation belongs to another cluster")
+		return PendingDevice{}, errors.New("invitation belongs to another cluster")
 	}
 	if request.InvitationID == "" || request.DeviceID == "" || len(request.DeviceID) > 128 {
-		return MembershipCertificate{}, errors.New("invitation ID and a valid device ID are required")
+		return PendingDevice{}, errors.New("invitation ID and a valid device ID are required")
 	}
 	if len(request.DeviceName) == 0 || len(request.DeviceName) > MaxDeviceNameBytes {
-		return MembershipCertificate{}, errors.New("device name must contain between 1 and 96 bytes")
+		return PendingDevice{}, errors.New("device name must contain between 1 and 96 bytes")
 	}
-	if len(request.DevicePublicKey) != ed25519.PublicKeySize {
-		return MembershipCertificate{}, errors.New("invalid joining-device public key")
-	}
-	if len(request.ProofSignature) != ed25519.SignatureSize {
-		return MembershipCertificate{}, errors.New("invalid proof of device-key possession")
-	}
-
-	a.mu.Lock()
-	pending, ok := a.pending[request.InvitationID]
-	if !ok {
-		a.mu.Unlock()
-		return MembershipCertificate{}, errors.New("invitation is unknown, expired, or already used")
-	}
-	if !a.now().Before(pending.expires) {
-		delete(a.pending, request.InvitationID)
-		a.mu.Unlock()
-		return MembershipCertificate{}, errors.New("invitation has expired")
+	if len(request.DevicePublicKey) != ed25519.PublicKeySize || len(request.ProofSignature) != ed25519.SignatureSize {
+		return PendingDevice{}, errors.New("joining device identity proof is invalid")
 	}
 
 	tokenHash := sha256.Sum256([]byte(request.Token))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	pending, ok := a.pending[request.InvitationID]
+	if !ok {
+		return PendingDevice{}, errors.New("invitation is unknown, expired, or already used")
+	}
+	if !a.now().Before(pending.expires) {
+		delete(a.pending, request.InvitationID)
+		_ = a.saveLocked()
+		return PendingDevice{}, errors.New("invitation has expired")
+	}
 	if tokenHash != pending.tokenHash {
-		a.mu.Unlock()
-		return MembershipCertificate{}, errors.New("invitation token is invalid")
+		return PendingDevice{}, errors.New("invitation token is invalid")
 	}
 	if !ed25519.Verify(ed25519.PublicKey(request.DevicePublicKey), requestPayload(request.InvitationID, request.ClusterID, request.DeviceID, request.Token), request.ProofSignature) {
-		a.mu.Unlock()
-		return MembershipCertificate{}, errors.New("joining device proof is invalid")
+		return PendingDevice{}, errors.New("joining device proof is invalid")
 	}
-	// Consume before certificate issuance to make approval one-time even if
-	// another request races with this one.
-	delete(a.pending, request.InvitationID)
-	a.mu.Unlock()
+	if _, exists := a.members[request.DeviceID]; exists && !a.revoked[request.DeviceID] {
+		return PendingDevice{}, errors.New("device is already a member of this cluster")
+	}
+	if a.revoked[request.DeviceID] {
+		return PendingDevice{}, errors.New("this device identity was revoked; generate a new device identity before requesting access")
+	}
 
-	certificate, authority, err := issueMembershipCertificate(a.clusterID, request.DeviceID, ed25519.PublicKey(request.DevicePublicKey), a.public, a.private, a.now())
+	requestIDBytes := make([]byte, 16)
+	if _, err := rand.Read(requestIDBytes); err != nil {
+		return PendingDevice{}, fmt.Errorf("generate pairing request ID: %w", err)
+	}
+	requestID := base64.RawURLEncoding.EncodeToString(requestIDBytes)
+	now := a.now().UTC()
+	a.pendingRequest[requestID] = pendingDeviceRequest{
+		deviceID: request.DeviceID,
+		deviceName: request.DeviceName,
+		devicePublicKey: append(ed25519.PublicKey(nil), request.DevicePublicKey...),
+		tokenHash: tokenHash,
+		requestedAt: now,
+		expires: now.Add(ApprovalLifetime),
+	}
+	delete(a.pending, request.InvitationID)
+	if err := a.saveLocked(); err != nil {
+		delete(a.pendingRequest, requestID)
+		a.pending[request.InvitationID] = pending
+		return PendingDevice{}, fmt.Errorf("persist pending device approval: %w", err)
+	}
+	return PendingDevice{
+		RequestID: requestID,
+		DeviceID: request.DeviceID,
+		DeviceName: request.DeviceName,
+		RequestedUTC: now,
+		ExpiresAtUTC: now.Add(ApprovalLifetime),
+	}, nil
+}
+
+func (a *Authority) ListPendingRequests() []PendingDevice {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	result := make([]PendingDevice, 0, len(a.pendingRequest))
+	for id, request := range a.pendingRequest {
+		if !a.now().Before(request.expires) {
+			continue
+		}
+		result = append(result, PendingDevice{
+			RequestID: id,
+			DeviceID: request.deviceID,
+			DeviceName: request.deviceName,
+			RequestedUTC: request.requestedAt,
+			ExpiresAtUTC: request.expires,
+		})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].RequestedUTC.Before(result[j].RequestedUTC) })
+	return result
+}
+
+// ApprovePending issues a membership certificate only after a trusted local
+// owner explicitly approves the request ID.
+func (a *Authority) ApprovePending(requestID string) (MembershipCertificate, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	request, ok := a.pendingRequest[requestID]
+	if !ok {
+		return MembershipCertificate{}, errors.New("pairing request is unknown or already handled")
+	}
+	if !a.now().Before(request.expires) {
+		delete(a.pendingRequest, requestID)
+		_ = a.saveLocked()
+		return MembershipCertificate{}, errors.New("pairing request has expired")
+	}
+	certificate, authorityDER, err := issueMembershipCertificate(a.clusterID, request.deviceID, request.devicePublicKey, a.public, a.private, a.now())
+	if err != nil {
+		return MembershipCertificate{}, fmt.Errorf("issue membership certificate: %w", err)
+	}
+	result := MembershipCertificate{
+		ClusterID: a.clusterID,
+		DeviceID: request.deviceID,
+		CertificateDER: certificate,
+		AuthorityDER: authorityDER,
+	}
+	delete(a.pendingRequest, requestID)
+	a.members[request.deviceID] = result
+	delete(a.revoked, request.deviceID)
+	if err := a.saveLocked(); err != nil {
+		delete(a.members, request.deviceID)
+		a.pendingRequest[requestID] = request
+		return MembershipCertificate{}, fmt.Errorf("persist approved membership: %w", err)
+	}
+	return result, nil
+}
+
+func (a *Authority) RejectPending(requestID string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	request, ok := a.pendingRequest[requestID]
+	if !ok {
+		return errors.New("pairing request is unknown or already handled")
+	}
+	delete(a.pendingRequest, requestID)
+	if err := a.saveLocked(); err != nil {
+		a.pendingRequest[requestID] = request
+		return fmt.Errorf("persist rejected pairing request: %w", err)
+	}
+	return nil
+}
+
+func (a *Authority) RevokeDevice(deviceID string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.members[deviceID]; !ok {
+		return errors.New("device is not a current cluster member")
+	}
+	previous := a.revoked[deviceID]
+	a.revoked[deviceID] = true
+	if err := a.saveLocked(); err != nil {
+		a.revoked[deviceID] = previous
+		return fmt.Errorf("persist device revocation: %w", err)
+	}
+	return nil
+}
+
+func (a *Authority) IsDeviceActive(deviceID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, exists := a.members[deviceID]
+	return exists && !a.revoked[deviceID]
+}
+
+// Approve is a trusted in-process convenience for tests and local callers that
+// intentionally perform request and approval in one operation. Network APIs
+// must use RequestPairing and expose ApprovePending only to the local owner.
+func (a *Authority) Approve(request PairingRequest) (MembershipCertificate, error) {
+	pending, err := a.RequestPairing(request)
 	if err != nil {
 		return MembershipCertificate{}, err
 	}
-	return MembershipCertificate{
-		ClusterID:      a.clusterID,
-		DeviceID:       request.DeviceID,
-		CertificateDER: certificate,
-		AuthorityDER:   authority,
-	}, nil
+	return a.ApprovePending(pending.RequestID)
+}
+
+func (a *Authority) saveLocked() error {
+	if a.statePath == "" {
+		return nil
+	}
+	state := persistedState{
+		PendingInvitations: make(map[string]persistedInvitation, len(a.pending)),
+		PendingRequests: make(map[string]persistedRequest, len(a.pendingRequest)),
+		Members: make(map[string]MembershipCertificate, len(a.members)),
+		Revoked: make(map[string]bool, len(a.revoked)),
+	}
+	for id, invitation := range a.pending {
+		state.PendingInvitations[id] = persistedInvitation{
+			TokenHash: hex.EncodeToString(invitation.tokenHash[:]),
+			Expires: invitation.expires,
+		}
+	}
+	for id, request := range a.pendingRequest {
+		state.PendingRequests[id] = persistedRequest{
+			DeviceID: request.deviceID,
+			DeviceName: request.deviceName,
+			DevicePublicKey: append([]byte(nil), request.devicePublicKey...),
+			TokenHash: hex.EncodeToString(request.tokenHash[:]),
+			RequestedAt: request.requestedAt,
+			Expires: request.expires,
+		}
+	}
+	for id, member := range a.members {
+		state.Members[id] = member
+	}
+	for id, revoked := range a.revoked {
+		if revoked { state.Revoked[id] = true }
+	}
+	raw, err := json.MarshalIndent(state, "", "  ")
+	if err != nil { return err }
+	if err := os.MkdirAll(filepath.Dir(a.statePath), 0o700); err != nil { return err }
+	tmp := a.statePath + ".tmp"
+	file, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil { return err }
+	if _, err := file.Write(raw); err != nil { _ = file.Close(); _ = os.Remove(tmp); return err }
+	if err := file.Sync(); err != nil { _ = file.Close(); _ = os.Remove(tmp); return err }
+	if err := file.Close(); err != nil { _ = os.Remove(tmp); return err }
+	if err := os.Chmod(tmp, 0o600); err != nil { _ = os.Remove(tmp); return err }
+	if err := os.Rename(tmp, a.statePath); err != nil { _ = os.Remove(tmp); return err }
+	return nil
 }
 
 func signingPayload(invitation Invitation) ([]byte, error) {
