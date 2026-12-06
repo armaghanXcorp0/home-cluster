@@ -67,6 +67,13 @@ type pendingInvitation struct {
 	expires   time.Time
 }
 
+type completedRequest struct {
+	tokenHash [32]byte
+	status string
+	certificate *MembershipCertificate
+	expires time.Time
+}
+
 type pendingDeviceRequest struct {
 	deviceID        string
 	deviceName      string
@@ -90,11 +97,19 @@ type persistedRequest struct {
 	Expires         time.Time `json:"expires_at_utc"`
 }
 
+type persistedCompleted struct {
+	TokenHash string `json:"token_hash"`
+	Status string `json:"status"`
+	Certificate *MembershipCertificate `json:"certificate,omitempty"`
+	Expires time.Time `json:"expires_at_utc"`
+}
+
 type persistedState struct {
 	PendingInvitations map[string]persistedInvitation     `json:"pending_invitations"`
 	PendingRequests    map[string]persistedRequest        `json:"pending_requests"`
 	Members            map[string]MembershipCertificate  `json:"members"`
 	Revoked             map[string]bool                    `json:"revoked"`
+	Completed           map[string]persistedCompleted      `json:"completed_requests"`
 }
 
 type Authority struct {
@@ -104,6 +119,7 @@ type Authority struct {
 	public         ed25519.PublicKey
 	pending        map[string]pendingInvitation
 	pendingRequest map[string]pendingDeviceRequest
+	completed      map[string]completedRequest
 	members        map[string]MembershipCertificate
 	revoked        map[string]bool
 	statePath      string
@@ -130,6 +146,7 @@ func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
 		public:         public,
 		pending:        make(map[string]pendingInvitation),
 		pendingRequest: make(map[string]pendingDeviceRequest),
+		completed:      make(map[string]completedRequest),
 		members:        make(map[string]MembershipCertificate),
 		revoked:        make(map[string]bool),
 		now:            time.Now,
@@ -344,10 +361,12 @@ func (a *Authority) ApprovePending(requestID string) (MembershipCertificate, err
 		AuthorityDER: authorityDER,
 	}
 	delete(a.pendingRequest, requestID)
+	a.completed[requestID] = completedRequest{tokenHash: request.tokenHash, status: "approved", certificate: &result, expires: a.now().Add(ApprovalLifetime)}
 	a.members[request.deviceID] = result
 	delete(a.revoked, request.deviceID)
 	if err := a.saveLocked(); err != nil {
 		delete(a.members, request.deviceID)
+		delete(a.completed, requestID)
 		a.pendingRequest[requestID] = request
 		return MembershipCertificate{}, fmt.Errorf("persist approved membership: %w", err)
 	}
@@ -362,11 +381,34 @@ func (a *Authority) RejectPending(requestID string) error {
 		return errors.New("pairing request is unknown or already handled")
 	}
 	delete(a.pendingRequest, requestID)
+	a.completed[requestID] = completedRequest{tokenHash: request.tokenHash, status: "rejected", expires: a.now().Add(ApprovalLifetime)}
 	if err := a.saveLocked(); err != nil {
+		delete(a.completed, requestID)
 		a.pendingRequest[requestID] = request
 		return fmt.Errorf("persist rejected pairing request: %w", err)
 	}
 	return nil
+}
+
+// EnrollmentStatus lets a joining device poll with its one-time invitation
+// token. The token is checked with constant-time comparison of its SHA-256 hash.
+func (a *Authority) EnrollmentStatus(requestID, token string) (string, *MembershipCertificate, error) {
+	hash := sha256.Sum256([]byte(token))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if request, ok := a.pendingRequest[requestID]; ok {
+		if !a.now().Before(request.expires) { return "expired", nil, errors.New("pairing request has expired") }
+		if hash != request.tokenHash { return "", nil, errors.New("enrollment token is invalid") }
+		return "pending", nil, nil
+	}
+	result, ok := a.completed[requestID]
+	if !ok || !a.now().Before(result.expires) { return "expired", nil, errors.New("pairing result is unavailable or expired") }
+	if hash != result.tokenHash { return "", nil, errors.New("enrollment token is invalid") }
+	if result.certificate == nil { return result.status, nil, nil }
+	copy := *result.certificate
+	copy.CertificateDER = append([]byte(nil), result.certificate.CertificateDER...)
+	copy.AuthorityDER = append([]byte(nil), result.certificate.AuthorityDER...)
+	return result.status, &copy, nil
 }
 
 func (a *Authority) RevokeDevice(deviceID string) error {
@@ -424,6 +466,7 @@ func (a *Authority) saveLocked() error {
 		PendingRequests: make(map[string]persistedRequest, len(a.pendingRequest)),
 		Members: make(map[string]MembershipCertificate, len(a.members)),
 		Revoked: make(map[string]bool, len(a.revoked)),
+		Completed: make(map[string]persistedCompleted, len(a.completed)),
 	}
 	for id, invitation := range a.pending {
 		state.PendingInvitations[id] = persistedInvitation{
@@ -443,6 +486,9 @@ func (a *Authority) saveLocked() error {
 	}
 	for id, member := range a.members {
 		state.Members[id] = member
+	}
+	for id, done := range a.completed {
+		state.Completed[id] = persistedCompleted{TokenHash: hex.EncodeToString(done.tokenHash[:]), Status: done.status, Certificate: done.certificate, Expires: done.expires}
 	}
 	for id, revoked := range a.revoked {
 		if revoked { state.Revoked[id] = true }

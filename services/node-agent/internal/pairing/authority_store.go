@@ -82,6 +82,15 @@ func (a *Authority) loadState() error {
 			}
 		}
 	}
+	for id, done := range state.Completed {
+		hash, err := hex.DecodeString(done.TokenHash)
+		if err != nil || len(hash) != 32 { return fmt.Errorf("completed pairing request %q has invalid token hash", id) }
+		if time.Now().Before(done.Expires) {
+			var tokenHash [32]byte
+			copy(tokenHash[:], hash)
+			a.completed[id] = completedRequest{tokenHash: tokenHash, status: done.Status, certificate: done.Certificate, expires: done.Expires}
+		}
+	}
 	for id, member := range state.Members {
 		if member.ClusterID != a.clusterID || member.DeviceID != id { return fmt.Errorf("membership record %q does not match this cluster", id) }
 		a.members[id] = member

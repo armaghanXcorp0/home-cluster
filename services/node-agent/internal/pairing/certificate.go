@@ -2,6 +2,12 @@ package pairing
 
 import (
 	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -58,4 +64,103 @@ func issueMembershipCertificate(
 		return nil, nil, err
 	}
 	return leafDER, authorityDER, nil
+}
+
+func (a *Authority) ServerCertificate(hostnames []string) (tls.Certificate, error) {
+	serverPublic, serverPrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil { return tls.Certificate{}, fmt.Errorf("generate enrollment server key: %w", err) }
+	now := time.Now().UTC()
+	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
+	caSerial, err := rand.Int(rand.Reader, serialLimit)
+	if err != nil { return tls.Certificate{}, err }
+	caTemplate := &x509.Certificate{
+		SerialNumber: caSerial,
+		Subject: pkix.Name{CommonName: "HomeCluster " + a.clusterID},
+		NotBefore: now.Add(-time.Minute),
+		NotAfter: now.AddDate(5, 0, 0),
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA: true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, a.public, a.private)
+	if err != nil { return tls.Certificate{}, fmt.Errorf("create enrollment authority certificate: %w", err) }
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil { return tls.Certificate{}, err }
+
+	dnsNames := make([]string, 0, len(hostnames)*2)
+	for _, host := range hostnames {
+		host = strings.TrimSuffix(strings.TrimSpace(host), ".")
+		if host == "" { continue }
+		if ip := net.ParseIP(host); ip == nil {
+			dnsNames = append(dnsNames, host)
+			if !strings.HasSuffix(strings.ToLower(host), ".local") { dnsNames = append(dnsNames, host+".local") }
+		}
+	}
+	leafSerial, err := rand.Int(rand.Reader, serialLimit)
+	if err != nil { return tls.Certificate{}, err }
+	leafTemplate := &x509.Certificate{
+		SerialNumber: leafSerial,
+		Subject: pkix.Name{CommonName: "HomeCluster Enrollment " + a.clusterID},
+		NotBefore: now.Add(-time.Minute),
+		NotAfter: now.Add(24*time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames: dnsNames,
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caCert, serverPublic, a.private)
+	if err != nil { return tls.Certificate{}, fmt.Errorf("create enrollment server certificate: %w", err) }
+	leafCert, err := x509.ParseCertificate(leafDER)
+	if err != nil { return tls.Certificate{}, err }
+	return tls.Certificate{Certificate: [][]byte{leafDER, caDER}, PrivateKey: serverPrivate, Leaf: leafCert}, nil
+}
+
+// VerifyServerCertificate pins the TLS leaf certificate to the public key
+// carried by a separately verified, signed HomeCluster invitation.
+func VerifyServerCertificate(rawCerts [][]byte, authorityPublic ed25519.PublicKey, serverName string, now time.Time) error {
+	if len(rawCerts) == 0 || len(authorityPublic) != ed25519.PublicKeySize {
+		return errors.New("server certificate or trusted authority key is missing")
+	}
+	leaf, err := x509.ParseCertificate(rawCerts[0])
+	if err != nil { return fmt.Errorf("parse enrollment server certificate: %w", err) }
+	parent := &x509.Certificate{
+		PublicKey: authorityPublic,
+		IsCA: true,
+		BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	if err := leaf.CheckSignatureFrom(parent); err != nil {
+		return errors.New("enrollment server certificate is not signed by the invitation authority")
+	}
+	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		return errors.New("enrollment server certificate is outside its validity period")
+	}
+	if err := leaf.VerifyHostname(serverName); err != nil {
+		return fmt.Errorf("enrollment server name does not match invitation: %w", err)
+	}
+	serverAuth := false
+	for _, usage := range leaf.ExtKeyUsage {
+		if usage == x509.ExtKeyUsageServerAuth { serverAuth = true; break }
+	}
+	if !serverAuth { return errors.New("certificate is not valid for TLS server authentication") }
+	return nil
+}
+
+func (a *Authority) VerifyMemberCertificate(raw []byte, now time.Time) (string, error) {
+	cert, err := x509.ParseCertificate(raw)
+	if err != nil { return "", fmt.Errorf("parse member certificate: %w", err) }
+	parent := &x509.Certificate{
+		PublicKey: a.public,
+		IsCA: true,
+		BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	if err := cert.CheckSignatureFrom(parent); err != nil { return "", errors.New("member certificate is not signed by this cluster authority") }
+	if now.Before(cert.NotBefore) || now.After(cert.NotAfter) { return "", errors.New("member certificate has expired or is not yet valid") }
+	deviceID := cert.Subject.CommonName
+	if deviceID == "" || !a.IsDeviceActive(deviceID) { return "", errors.New("device membership is not active") }
+	clientAuth := false
+	for _, usage := range cert.ExtKeyUsage { if usage == x509.ExtKeyUsageClientAuth { clientAuth = true; break } }
+	if !clientAuth { return "", errors.New("member certificate is not valid for client authentication") }
+	return deviceID, nil
 }
