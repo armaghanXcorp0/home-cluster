@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/clusterstate"
 )
 
 const (
@@ -27,10 +30,11 @@ type Health struct {
 }
 
 type Server struct {
-	token     string
-	version   string
-	collector func() (inventory.HostInventory, error)
-	http      *http.Server
+	token        string
+	version      string
+	collector    func() (inventory.HostInventory, error)
+	clusterStore *clusterstate.Store
+	http         *http.Server
 }
 
 func NewServer(token, version string, collector func() (inventory.HostInventory, error)) (*Server, error) {
@@ -41,10 +45,13 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 		return nil, errors.New("inventory collector is required")
 	}
 
-	server := &Server{token: token, version: version, collector: collector}
+	clusterStore, err := clusterstate.NewForCurrentUser()
+	if err != nil { return nil, fmt.Errorf("initialize local cluster storage: %w", err) }
+	server := &Server{token: token, version: version, collector: collector, clusterStore: clusterStore}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/health", server.handleHealth)
 	mux.HandleFunc("/v1/inventory", server.handleInventory)
+	mux.HandleFunc("/v1/cluster", server.handleCluster)
 	server.http = &http.Server{
 		Addr:              ListenAddress,
 		Handler:           server.authenticated(mux),
@@ -88,8 +95,8 @@ func (s *Server) authenticated(next http.Handler) http.Handler {
 			http.Error(w, "local access only", http.StatusForbidden)
 			return
 		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
+		if r.Method != http.MethodGet && r.Method != http.MethodPost {
+			w.Header().Set("Allow", "GET, POST")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
@@ -122,6 +129,31 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		AgentVersion:  s.version,
 		ServerTimeUTC: time.Now().UTC(),
 	})
+}
+
+func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/v1/cluster" { http.NotFound(w, r); return }
+	switch r.Method {
+	case http.MethodGet:
+		cluster, err := s.clusterStore.Load()
+		if errors.Is(err, os.ErrNotExist) { writeJSON(w, map[string]any{"configured": false}); return }
+		if err != nil { http.Error(w, "cluster state is unavailable", http.StatusInternalServerError); return }
+		writeJSON(w, map[string]any{"configured": true, "cluster": cluster})
+	case http.MethodPost:
+		var request struct { Name string `json:"name"` }
+		r.Body = http.MaxBytesReader(w, r.Body, 2048)
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil { http.Error(w, "invalid cluster setup request", http.StatusBadRequest); return }
+		if err := decoder.Decode(&struct{}{}); err != io.EOF { http.Error(w, "request must contain one JSON object", http.StatusBadRequest); return }
+		cluster, err := s.clusterStore.Create(request.Name)
+		if errors.Is(err, clusterstate.ErrAlreadyCreated) { http.Error(w, "a cluster is already configured on this computer", http.StatusConflict); return }
+		if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+		writeJSON(w, map[string]any{"configured": true, "cluster": cluster})
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) handleInventory(w http.ResponseWriter, _ *http.Request) {
