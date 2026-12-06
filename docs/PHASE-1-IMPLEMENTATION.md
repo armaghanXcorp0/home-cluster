@@ -1,47 +1,42 @@
 # Phase 1 Implementation Status
 
-**Branch:** feat/phase-1-desktop-foundation  
-**Milestone:** Desktop, agent, local API, discovery and pairing foundations.
+**Branch:** feat/phase-1-desktop-foundation
 
 ## Implemented source
 - [x] Tauri 2 desktop shell and React/TypeScript UI.
-- [x] Overview, create-cluster draft and join-cluster draft screens.
-- [x] Honest disconnected states; no simulated metrics.
 - [x] Go host inventory CLI.
-- [x] Persistent per-user 256-bit agent token with restrictive file permissions.
-- [x] Loopback-only local API with token authentication, Origin rejection, method restrictions, health and inventory endpoints.
-- [x] Foreground agent server with signal-based graceful shutdown.
-- [x] mDNS discovery of untrusted candidate peers.
-- [x] One-time invitation, Ed25519 device proof, expiry/replay rejection and signed membership certificate primitives.
+- [x] Per-user 256-bit agent token.
+- [x] Loopback-only authenticated local API with health/inventory endpoints.
+- [x] Native Tauri commands for authenticated health and inventory requests; token remains in Rust host.
+- [x] Foreground agent server with graceful signal shutdown.
+- [x] mDNS candidate discovery (untrusted).
+- [x] One-time Ed25519 invitation/device-proof pairing primitives, expiry/replay rejection and signed membership certificate issuance.
 - [x] Linux systemd user-service unit and install/uninstall scripts.
 - [x] CI workflows for Go tests/vet/build, frontend build and Linux Tauri build.
-- [x] Developer setup, service and implementation docs.
+- [x] Developer and service documentation.
 
-## Verification status
-- [ ] CI has not yet run on GitHub; inspect Actions after push.
-- [ ] Go race tests and vet need CI confirmation.
-- [ ] Linux desktop runtime on Pop!_OS needs physical-machine verification.
-- [ ] Windows desktop build and installer need a Windows runner/device.
-- [ ] mDNS discovery across two physical LAN devices needs validation.
-- [ ] Local API needs native desktop integration and token access.
-- [ ] Token permission behavior needs Windows/Linux validation.
+## Not verified yet
+- [ ] GitHub Actions workflow result.
+- [ ] Go 1.27.4 race tests and vet.
+- [ ] Pop!_OS native Tauri build and runtime.
+- [ ] Windows build/installer and token ACL behavior.
+- [ ] Two-device physical LAN discovery.
+- [ ] End-to-end desktop bridge against a running local agent.
 
-The editing environment had Go 1.23.2 and no Rust/Cargo; native builds could not be executed here. Source commits must not be described as passing builds.
+The editing environment had Go 1.23.2 and no Rust/Cargo, so native compilation was not possible here. Do not treat source commits as successful builds.
 
-## Remaining Phase 1 work
-- [ ] Native Tauri bridge to local agent API and secure token access.
+## Remaining Phase 1
+- [ ] UI calls native commands and displays actual health/inventory.
 - [ ] Desktop-managed agent process lifecycle.
 - [ ] Windows service installer and lifecycle controls.
-- [ ] Persist cluster authority securely.
-- [ ] Expose pairing API with owner approval and revocation.
-- [ ] Complete mutual-TLS peer transport.
-- [ ] Discovery and pairing UI.
+- [ ] Secure persisted cluster authority.
+- [ ] Pairing API, owner approval UI, revocation and mutual TLS.
+- [ ] Discovery/pairing UI and physical LAN validation.
 - [ ] Real RAM/GPU/disk/network/temperature inventory.
 
 ## Next order
-1. Implement the native Tauri bridge and managed process lifecycle.
-2. Complete Windows service install/uninstall and start/stop controls.
-3. Persist cluster authority securely using OS-protected storage.
-4. Finish pairing API, approval UX, revocation and mutual TLS.
-5. Validate discovery/pairing on multiple physical Windows/Linux devices.
-6. Only then begin resource scheduling and shared storage.
+1. Wire the native commands into dashboard UI with truthful unavailable/connected states.
+2. Add process lifecycle controls and Windows service installer.
+3. Persist cluster authority securely.
+4. Complete pairing API, approval UX, revocation and mutual TLS.
+5. Validate on multiple physical Windows/Linux devices.
