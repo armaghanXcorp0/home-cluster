@@ -1,6 +1,9 @@
 import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 type Screen = "overview" | "create" | "join";
+type AgentHealth = { status: string; protocol: string; agent_version: string; server_time_utc: string };
+type HostInventory = { hostname: string; operating_system: string; architecture: string; logical_processors: number; collected_at_utc: string };
 
 function BrandMark() {
   return (
@@ -22,6 +25,29 @@ function App() {
   const [clusterName, setClusterName] = useState("My HomeCluster");
   const [showCreateReview, setShowCreateReview] = useState(false);
   const [inviteCode, setInviteCode] = useState("");
+  const [agentState, setAgentState] = useState<"unknown" | "checking" | "connected" | "unavailable">("unknown");
+  const [agentHost, setAgentHost] = useState<HostInventory | null>(null);
+  const [agentVersion, setAgentVersion] = useState("");
+  const [agentError, setAgentError] = useState("");
+
+  const checkAgent = async () => {
+    setAgentState("checking");
+    setAgentError("");
+    try {
+      const health = await invoke<AgentHealth>("agent_health");
+      const inventory = await invoke<HostInventory>("agent_inventory");
+      if (health.status !== "ok" || health.protocol !== "homecluster.local.v1") {
+        throw new Error("The local agent returned an incompatible status.");
+      }
+      setAgentVersion(health.agent_version);
+      setAgentHost(inventory);
+      setAgentState("connected");
+    } catch (error) {
+      setAgentHost(null);
+      setAgentState("unavailable");
+      setAgentError(typeof error === "string" ? error : "Agent is not available. Start the local HomeCluster agent and try again.");
+    }
+  };
 
   const openCreate = () => {
     setClusterName("My HomeCluster");
@@ -203,18 +229,20 @@ function App() {
                     <div className="eyebrow">COMPUTER STATUS</div>
                     <h2>Ready when you are</h2>
                   </div>
-                  <span className="status-pill"><StatusDot tone="warning" /> NOT CONNECTED</span>
+                  <span className="status-pill"><StatusDot tone={agentState === "connected" ? "success" : "warning"} /> {agentState === "connected" ? "CONNECTED" : agentState === "checking" ? "CHECKING" : "NOT CONNECTED"}</span>
                 </div>
                 <div className="service-status">
                   <div className="service-icon">◉</div>
                   <div>
-                    <strong>HomeCluster service</strong>
-                    <p>The desktop shell is ready. The background service has not been connected yet.</p>
+                    <strong>{agentState === "connected" ? agentHost?.hostname : "HomeCluster agent"}</strong>
+                    <p>{agentState === "connected" ? <>{agentHost?.operating_system} · {agentHost?.architecture} · {agentHost?.logical_processors} logical processors · Agent {agentVersion}</> : agentState === "checking" ? "Checking the local agent using the native desktop connection…" : "The desktop can securely check the local agent. Start the agent service, then check the connection."}</p>
                   </div>
                 </div>
+                <div className="service-actions"><button className="button button--secondary service-check-button" onClick={() => void checkAgent()} disabled={agentState === "checking"}>{agentState === "checking" ? "Checking…" : "Check agent connection"}</button></div>
+                {agentError && <p className="agent-error" role="status">{agentError}</p>}
                 <div className="service-footnote">
                   <span className="info-icon">i</span>
-                  No computer has been added and no hardware metrics are being simulated.
+                  {agentState === "connected" ? "This computer inventory is real. No other cluster devices are connected yet." : "No computer has been added and no hardware metrics are being simulated."}
                 </div>
               </article>
             </section>

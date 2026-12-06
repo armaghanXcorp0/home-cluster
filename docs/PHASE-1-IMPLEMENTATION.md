@@ -26,7 +26,7 @@
 The editing environment had Go 1.23.2 and no Rust/Cargo, so native compilation was not possible here. Do not treat source commits as successful builds.
 
 ## Remaining Phase 1
-- [ ] UI calls native commands and displays actual health/inventory.
+- [x] Overview calls native Tauri commands and displays actual local agent health/host inventory when connected.
 - [ ] Desktop-managed agent process lifecycle.
 - [ ] Windows service installer and lifecycle controls.
 - [ ] Secure persisted cluster authority.
