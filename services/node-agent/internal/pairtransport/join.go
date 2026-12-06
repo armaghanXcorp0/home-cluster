@@ -267,8 +267,6 @@ func CheckJoin(ctx context.Context) (JoinStatus, error) {
 		Status: result.Status,
 		RequestID: state.RequestID,
 		ClusterID: state.Invitation.ClusterID,
-		ControllerEndpoint: state.Invitation.Endpoint,
-		ControllerPort: state.Invitation.Port,
 		DeviceID: state.DeviceID,
 		DeviceName: state.DeviceName,
 	}
