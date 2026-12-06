@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
