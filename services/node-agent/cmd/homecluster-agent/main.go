@@ -89,6 +89,19 @@ func serve() error {
 	return localServer.Serve(ctx)
 }
 
+func maintainControllerHeartbeat(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		_, _ = pairtransport.CheckControllerConnection(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func discoverPeers(args []string) error {
 	flags := flag.NewFlagSet("discover", flag.ContinueOnError)
 	seconds := flags.Int("seconds", 5, "discovery window in seconds")

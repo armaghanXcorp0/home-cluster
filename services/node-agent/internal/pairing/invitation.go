@@ -57,6 +57,8 @@ type MembershipCertificate struct {
 type MemberDevice struct {
 	DeviceID string `json:"device_id"`
 	Status string `json:"status"`
+	Online bool `json:"online"`
+	LastSeenUTC *time.Time `json:"last_seen_utc,omitempty"`
 }
 
 type PendingDevice struct {
@@ -127,6 +129,7 @@ type Authority struct {
 	completed      map[string]completedRequest
 	members        map[string]MembershipCertificate
 	revoked        map[string]bool
+	lastSeen       map[string]time.Time
 	statePath      string
 	now            func() time.Time
 }
@@ -154,6 +157,7 @@ func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
 		completed:      make(map[string]completedRequest),
 		members:        make(map[string]MembershipCertificate),
 		revoked:        make(map[string]bool),
+		lastSeen:       make(map[string]time.Time),
 		now:            time.Now,
 	}
 }
@@ -450,6 +454,7 @@ func (a *Authority) RevokeDevice(deviceID string) error {
 	}
 	previous := a.revoked[deviceID]
 	a.revoked[deviceID] = true
+	delete(a.lastSeen, deviceID)
 	if err := a.saveLocked(); err != nil {
 		a.revoked[deviceID] = previous
 		return fmt.Errorf("persist device revocation: %w", err)
@@ -463,11 +468,23 @@ func (a *Authority) ListMembers() []MemberDevice {
 	result := make([]MemberDevice, 0, len(a.members))
 	for id := range a.members {
 		status := "active"
+		lastSeen, seen := a.lastSeen[id]
+		online := seen && a.now().Sub(lastSeen) <= 75*time.Second && !a.revoked[id]
 		if a.revoked[id] { status = "revoked" }
-		result = append(result, MemberDevice{DeviceID: id, Status: status})
+		var lastSeenUTC *time.Time
+		if seen { value := lastSeen.UTC(); lastSeenUTC = &value }
+		result = append(result, MemberDevice{DeviceID: id, Status: status, Online: online, LastSeenUTC: lastSeenUTC})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].DeviceID < result[j].DeviceID })
 	return result
+}
+
+func (a *Authority) MarkSeen(deviceID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, exists := a.members[deviceID]; !exists || a.revoked[deviceID] { return false }
+	a.lastSeen[deviceID] = a.now().UTC()
+	return true
 }
 
 func (a *Authority) IsDeviceActive(deviceID string) bool {

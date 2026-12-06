@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 type Screen = "overview" | "create" | "join" | "devices";
 type PairingInvitation = { id: string; cluster_id: string; token: string; created_at_utc: string; expires_at_utc: string; authority_public_key: string; signature: string; endpoint: string; endpoints?: string[]; port: number };
 type PendingDevice = { request_id: string; device_id: string; device_name: string; requested_at_utc: string; expires_at_utc: string };
-type MemberDevice = { device_id: string; status: string };
+type MemberDevice = { device_id: string; status: string; online?: boolean; last_seen_utc?: string };
 type JoinResult = { status: string; request_id?: string; cluster_id?: string; device_id?: string; device_name?: string };
 type AgentHealth = { status: string; protocol: string; agent_version: string; server_time_utc: string };
 type HostInventory = { hostname: string; operating_system: string; architecture: string; logical_processors: number; collected_at_utc: string };
@@ -693,9 +693,9 @@ function App() {
                       <div className="device-avatar">PC</div>
                       <div className="device-list-copy">
                         <strong>{device.device_id}</strong>
-                        <span>{device.status === "active" ? "Approved member" : "Revoked member"}</span>
+                        <span>{device.status === "active" ? "Approved member" : "Revoked member"}{device.last_seen_utc ? ` · Last seen ${new Date(device.last_seen_utc).toLocaleTimeString()}` : ""}</span>
                       </div>
-                      <span className={device.status === "active" ? "member-status member-status--active" : "member-status"}>{device.status.toUpperCase()}</span>
+                      <span className={device.status === "active" ? "member-status member-status--active" : "member-status"}>{device.status.toUpperCase()} · {device.online ? "ONLINE" : "OFFLINE"}</span>
                       {device.status === "active" && <button className="button button--secondary device-action-button" disabled={pairingBusy} onClick={() => void handlePairingAction("revoke_pairing_device", device.device_id)}>Revoke access</button>}
                     </div>
                   ))}

@@ -217,7 +217,10 @@ func (s *Server) handleControllerHealth(w http.ResponseWriter, r *http.Request) 
 	if r.TLS == nil { http.Error(w, "TLS is required", http.StatusUpgradeRequired); return }
 	authority, err := s.authority()
 	if err != nil { http.Error(w, "cluster is not initialized on this computer", http.StatusServiceUnavailable); return }
-	writeJSON(w, map[string]any{"status": "ok", "cluster_id": authority.ClusterID(), "server_time_utc": time.Now().UTC()})
+	if len(r.TLS.PeerCertificates) == 0 { http.Error(w, "approved device certificate required", http.StatusUnauthorized); return }
+	deviceID, err := authority.VerifyMemberCertificate(r.TLS.PeerCertificates[0].Raw, time.Now())
+	if err != nil || !authority.MarkSeen(deviceID) { http.Error(w, "device membership is not active", http.StatusForbidden); return }
+	writeJSON(w, map[string]any{"status": "ok", "cluster_id": authority.ClusterID(), "device_id": deviceID, "server_time_utc": time.Now().UTC()})
 }
 
 func (s *Server) handlePeerHealth(w http.ResponseWriter, r *http.Request) {
@@ -226,8 +229,8 @@ func (s *Server) handlePeerHealth(w http.ResponseWriter, r *http.Request) {
 	authority, err := s.authority()
 	if err != nil { http.Error(w, "cluster is not initialized on this computer", http.StatusServiceUnavailable); return }
 	deviceID, err := authority.VerifyMemberCertificate(r.TLS.PeerCertificates[0].Raw, time.Now())
-	if err != nil { http.Error(w, "device membership is not trusted", http.StatusForbidden); return }
-	writeJSON(w, map[string]any{"status": "ok", "device_id": deviceID, "cluster_id": r.TLS.PeerCertificates[0].Issuer.CommonName})
+	if err != nil || !authority.MarkSeen(deviceID) { http.Error(w, "device membership is not trusted", http.StatusForbidden); return }
+	writeJSON(w, map[string]any{"status": "ok", "device_id": deviceID, "cluster_id": authority.ClusterID()})
 }
 
 func writeJSON(w http.ResponseWriter, value any) {
