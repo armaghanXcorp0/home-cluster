@@ -180,17 +180,17 @@ func VerifyInvitation(invitation Invitation, expectedAuthority ed25519.PublicKey
 	}
 	tokenBytes, err := base64.RawURLEncoding.DecodeString(invitation.Token)
 	if err != nil || len(tokenBytes) != 32 { return errors.New("invitation token is malformed") }
-	if invitation.Endpoint == "" || invitation.Port < 1 || invitation.Port > 65535 {
+	if invitation.Endpoint == "" || invitation.Port < 1 || invitation.Port > 65535 || len(invitation.Endpoints) > 16 {
 		return errors.New("invitation endpoint is invalid")
 	}
 	for _, endpoint := range append([]string{invitation.Endpoint}, invitation.Endpoints...) {
 		if ip := net.ParseIP(endpoint); ip != nil {
 			if !ip.IsPrivate() { return errors.New("invitation contains a non-private IP endpoint") }
-		} else if strings.ContainsAny(endpoint, "/\\\\ :") || !strings.HasSuffix(strings.ToLower(endpoint), ".local") {
+		} else if endpoint != strings.TrimSpace(endpoint) || strings.ContainsAny(endpoint, "/\\\\ :") || !strings.HasSuffix(strings.ToLower(endpoint), ".local") {
 			return errors.New("invitation contains an invalid local hostname")
 		}
 	}
-	if !now.Before(invitation.ExpiresAtUTC) || invitation.CreatedAtUTC.After(now.Add(time.Minute)) {
+	if invitation.CreatedAtUTC.IsZero() || invitation.ExpiresAtUTC.IsZero() || !invitation.CreatedAtUTC.Before(invitation.ExpiresAtUTC) || !now.Before(invitation.ExpiresAtUTC) || invitation.CreatedAtUTC.After(now.Add(time.Minute)) {
 		return errors.New("invitation has expired or has an invalid creation time")
 	}
 	payload, err := signingPayload(invitation)

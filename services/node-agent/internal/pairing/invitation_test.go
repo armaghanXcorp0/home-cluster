@@ -159,17 +159,28 @@ func TestEnrollmentServerCertificateIsPinnedToClusterAuthority(t *testing.T) {
 func TestInvitationCarriesSignedEnrollmentEndpoint(t *testing.T) {
 	authority, err := NewAuthority("endpoint-cluster")
 	if err != nil { t.Fatal(err) }
-	invitation, err := authority.CreateInvitationAt("host-one.local", 38292)
+	invitation, err := authority.CreateInvitationWithEndpoints("host-one.local", []string{"192.168.1.15", "10.0.0.8"}, 38292)
 	if err != nil { t.Fatal(err) }
-	if invitation.Endpoint != "host-one.local" || invitation.Port != 38292 {
+	if invitation.Endpoint != "host-one.local" || invitation.Port != 38292 || len(invitation.Endpoints) != 2 {
 		t.Fatalf("unexpected invitation endpoint: %+v", invitation)
 	}
 	if err := VerifyInvitation(invitation, authority.PublicKey(), time.Now()); err != nil {
-		t.Fatalf("signed endpoint should verify: %v", err)
+		t.Fatalf("signed endpoints should verify: %v", err)
 	}
-	invitation.Endpoint = "attacker.local"
-	if err := VerifyInvitation(invitation, authority.PublicKey(), time.Now()); err == nil {
-		t.Fatal("modified invitation endpoint must invalidate signature")
+	tampered := invitation
+	tampered.Endpoints = []string{"192.168.1.99"}
+	if err := VerifyInvitation(tampered, authority.PublicKey(), time.Now()); err == nil {
+		t.Fatal("modified invitation fallback address must invalidate signature")
+	}
+	tampered = invitation
+	tampered.Endpoints = []string{"8.8.8.8"}
+	if err := VerifyInvitation(tampered, authority.PublicKey(), time.Now()); err == nil {
+		t.Fatal("public IP must not be accepted as a private LAN fallback")
+	}
+	tampered = invitation
+	tampered.ExpiresAtUTC = tampered.CreatedAtUTC
+	if err := VerifyInvitation(tampered, authority.PublicKey(), time.Now()); err == nil {
+		t.Fatal("invitation with a non-positive validity period must be rejected")
 	}
 }
 

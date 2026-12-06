@@ -63,7 +63,7 @@ Only after approval does the controller issue a cluster-signed membership certif
 
 ## 5. Check connection and revoke access
 
-The joining agent sends an authenticated TLS client-certificate heartbeat to the controller every 30 seconds. On the controller, refresh the member list to see **ONLINE** or **OFFLINE** and the last-seen time.
+The joining agent sends an authenticated TLS client-certificate heartbeat to the controller every 30 seconds. It tries the saved private addresses first; if they stop working after a DHCP/interface change, it rediscovers mDNS controllers advertising the same cluster ID and verifies the replacement endpoint against the saved cluster authority before updating the stored address. On the controller, refresh the member list to see **ONLINE** or **OFFLINE** and the last-seen time.
 
 Selecting **Revoke access** invalidates the member in the controller's persistent membership state. Subsequent controller health/peer checks reject that certificate. A revoked device must be paired again with a new device identity and a new invitation.
 
