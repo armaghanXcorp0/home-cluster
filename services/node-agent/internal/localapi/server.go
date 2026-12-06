@@ -271,6 +271,14 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, result)
 }
 
+
+func (s *Server) handleControllerHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	result, err := pairtransport.CheckControllerConnection(r.Context())
+	if err != nil { http.Error(w, err.Error(), http.StatusServiceUnavailable); return }
+	writeJSON(w, result)
+}
+
 func (s *Server) handleJoinStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	result, err := pairtransport.CheckJoin(r.Context())

@@ -50,7 +50,7 @@ type joinState struct {
 type memberState struct {
 	ClusterID string `json:"cluster_id"`
 	ControllerEndpoint string `json:"controller_endpoint"`
-	ControllerPort int `json:"controller_port"'
+	ControllerPort int `json:"controller_port"`
 	DeviceID string `json:"device_id"`
 	DeviceName string `json:"device_name"`
 	PrivateKey []byte `json:"device_private_key"`
@@ -80,8 +80,10 @@ func newPinnedClient(invitation pairing.Invitation, endpoint string) (*http.Clie
 	if endpoint == "" || invitation.Port < 1 || invitation.Port > 65535 {
 		return nil, errors.New("invitation does not contain a valid enrollment endpoint")
 	}
-	if net.ParseIP(invitation.Endpoint) != nil || strings.ContainsAny(invitation.Endpoint, ":[]/\\ ") {
-		return nil, errors.New("invitation endpoint must be a DNS hostname")
+	if ip := net.ParseIP(endpoint); ip != nil {
+		if !ip.IsPrivate() { return nil, errors.New("invitation IP endpoint must be private") }
+	} else if strings.ContainsAny(endpoint, ":[]/\\ ") || !strings.HasSuffix(strings.ToLower(endpoint), ".local") {
+		return nil, errors.New("invitation endpoint must be a private IP or .local hostname")
 	}
 	expectedAuthority := append(ed25519.PublicKey(nil), invitation.AuthorityKey...)
 	tlsConfig := &tls.Config{
@@ -321,6 +323,8 @@ func persistMembership(configDir string, state joinState, membership pairing.Mem
 	}
 	member := memberState{
 		ClusterID: state.Invitation.ClusterID,
+		ControllerEndpoint: state.Invitation.Endpoint,
+		ControllerPort: state.Invitation.Port,
 		DeviceID: state.DeviceID,
 		DeviceName: state.DeviceName,
 		PrivateKey: append([]byte(nil), state.PrivateKey...),
@@ -367,5 +371,75 @@ func LoadMembershipStatus() (JoinStatus, error) {
 		ClusterID: member.ClusterID,
 		DeviceID: member.DeviceID,
 		DeviceName: member.DeviceName,
+	}, nil
+}
+
+type ControllerConnection struct {
+	Status string `json:"status"`
+	ClusterID string `json:"cluster_id"`
+	Endpoint string `json:"endpoint"`
+	CheckedAtUTC time.Time `json:"checked_at_utc"`
+}
+
+func CheckControllerConnection(ctx context.Context) (ControllerConnection, error) {
+	configDir, err := localConfigDirectory()
+	if err != nil { return ControllerConnection{}, err }
+	path := filepath.Join(configDir, membershipFile)
+	info, err := os.Lstat(path)
+	if err != nil { return ControllerConnection{}, errors.New("this computer has not joined a HomeCluster") }
+	if !info.Mode().IsRegular() { return ControllerConnection{}, errors.New("membership file is not a regular file") }
+	if err := securefile.CheckPrivateFile(info); err != nil { return ControllerConnection{}, err }
+	raw, err := os.ReadFile(path)
+	if err != nil { return ControllerConnection{}, err }
+	var member memberState
+	if err := json.Unmarshal(raw, &member); err != nil { return ControllerConnection{}, errors.New("saved membership file is invalid") }
+	if member.ClusterID == "" || member.ControllerEndpoint == "" || member.ControllerPort < 1 || member.ControllerPort > 65535 {
+		return ControllerConnection{}, errors.New("saved controller connection information is incomplete")
+	}
+	root, err := x509.ParseCertificate(member.AuthorityDER)
+	if err != nil { return ControllerConnection{}, errors.New("saved cluster authority certificate is invalid") }
+	authorityPublic, ok := root.PublicKey.(ed25519.PublicKey)
+	if !ok { return ControllerConnection{}, errors.New("saved cluster authority key is invalid") }
+	invitation := pairing.Invitation{
+		Endpoint: member.ControllerEndpoint,
+		Port: member.ControllerPort,
+		AuthorityKey: authorityPublic,
+	}
+	client, err := newPinnedClient(invitation, member.ControllerEndpoint)
+	if err != nil { return ControllerConnection{}, err }
+	defer client.CloseIdleConnections()
+	leaf, err := x509.ParseCertificate(member.CertificateDER)
+	if err != nil { return ControllerConnection{}, errors.New("saved membership certificate is invalid") }
+	if len(member.PrivateKey) != ed25519.PrivateKeySize { return ControllerConnection{}, errors.New("saved device private key is invalid") }
+	clientCert := tls.Certificate{
+		Certificate: [][]byte{member.CertificateDER, member.AuthorityDER},
+		PrivateKey: ed25519.PrivateKey(member.PrivateKey),
+		Leaf: leaf,
+	}
+	transport := client.Transport.(*http.Transport)
+	transport.TLSClientConfig.Certificates = []tls.Certificate{clientCert}
+	endpoint := url.URL{
+		Scheme: "https",
+		Host: net.JoinHostPort(member.ControllerEndpoint, fmt.Sprint(member.ControllerPort)),
+		Path: "/v1/controller/health",
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil { return ControllerConnection{}, err }
+	response, err := client.Do(req)
+	if err != nil { return ControllerConnection{}, fmt.Errorf("controller connection check failed: %w", err) }
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK { return ControllerConnection{}, fmt.Errorf("controller returned %s", response.Status) }
+	var result struct { Status string `json:"status"`; ClusterID string `json:"cluster_id"` }
+	if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&result); err != nil {
+		return ControllerConnection{}, errors.New("controller returned invalid health data")
+	}
+	if result.Status != "ok" || result.ClusterID != member.ClusterID {
+		return ControllerConnection{}, errors.New("connected controller identity does not match the saved cluster")
+	}
+	return ControllerConnection{
+		Status: "connected",
+		ClusterID: result.ClusterID,
+		Endpoint: member.ControllerEndpoint,
+		CheckedAtUTC: time.Now().UTC(),
 	}, nil
 }

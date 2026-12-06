@@ -172,3 +172,19 @@ func TestInvitationCarriesSignedEnrollmentEndpoint(t *testing.T) {
 		t.Fatal("modified invitation endpoint must invalidate signature")
 	}
 }
+
+func TestEnrollmentServerCertificateIncludesPrivateLANIPAddresses(t *testing.T) {
+	authority, err := NewAuthority("ip-san-cluster")
+	if err != nil { t.Fatal(err) }
+	certificate, err := authority.ServerCertificate([]string{"controller.local", "192.168.10.25", "10.0.0.8"})
+	if err != nil { t.Fatal(err) }
+	if err := VerifyServerCertificate(certificate.Certificate, authority.PublicKey(), "192.168.10.25", time.Now()); err != nil {
+		t.Fatalf("private IPv4 SAN should verify: %v", err)
+	}
+	if err := VerifyServerCertificate(certificate.Certificate, authority.PublicKey(), "10.0.0.8", time.Now()); err != nil {
+		t.Fatalf("additional interface IP SAN should verify: %v", err)
+	}
+	if err := VerifyServerCertificate(certificate.Certificate, authority.PublicKey(), "192.168.10.99", time.Now()); err == nil {
+		t.Fatal("unlisted private IP must not verify")
+	}
+}
