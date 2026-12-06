@@ -15,6 +15,7 @@ import (
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/clusterstate"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
 )
 
 const (
@@ -52,6 +53,7 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/health", server.handleHealth)
 	mux.HandleFunc("/v1/inventory", server.handleInventory)
 	mux.HandleFunc("/v1/cluster", server.handleCluster)
+	mux.HandleFunc("/v1/pairing/", server.handlePairing)
 	server.http = &http.Server{
 		Addr:              ListenAddress,
 		Handler:           server.authenticated(mux),
@@ -155,6 +157,57 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+
+func (s *Server) loadPairingAuthority() (*pairing.Authority, error) {
+	cluster, err := s.clusterStore.Load()
+	if err != nil { return nil, errors.New("create a cluster on this computer before configuring device pairing") }
+	return pairing.LoadAuthority(cluster.ID, s.clusterStore.AuthorityKeyPath())
+}
+
+// handlePairing is an owner-only loopback API. It must never be exposed directly
+// on a LAN interface; joining devices require the separate authenticated
+// enrollment transport that is still being implemented.
+func (s *Server) handlePairing(w http.ResponseWriter, r *http.Request) {
+	authority, err := s.loadPairingAuthority()
+	if err != nil { http.Error(w, err.Error(), http.StatusConflict); return }
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) < 3 || parts[0] != "v1" || parts[1] != "pairing" {
+		http.NotFound(w, r)
+		return
+	}
+
+	if len(parts) == 3 && parts[2] == "invitations" && r.Method == http.MethodPost {
+		invitation, err := authority.CreateInvitation()
+		if err != nil { http.Error(w, "could not create a pairing invitation", http.StatusInternalServerError); return }
+		writeJSON(w, invitation)
+		return
+	}
+	if len(parts) == 3 && parts[2] == "pending" && r.Method == http.MethodGet {
+		writeJSON(w, map[string]any{"pending": authority.ListPendingRequests()})
+		return
+	}
+	if len(parts) == 5 && parts[2] == "pending" {
+		requestID := parts[3]
+		if parts[4] == "approve" && r.Method == http.MethodPost {
+			certificate, err := authority.ApprovePending(requestID)
+			if err != nil { http.Error(w, err.Error(), http.StatusConflict); return }
+			writeJSON(w, certificate)
+			return
+		}
+		if parts[4] == "reject" && r.Method == http.MethodPost {
+			if err := authority.RejectPending(requestID); err != nil { http.Error(w, err.Error(), http.StatusConflict); return }
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	if len(parts) == 5 && parts[2] == "devices" && parts[4] == "revoke" && r.Method == http.MethodPost {
+		if err := authority.RevokeDevice(parts[3]); err != nil { http.Error(w, err.Error(), http.StatusConflict); return }
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	http.NotFound(w, r)
 }
 
 func (s *Server) handleInventory(w http.ResponseWriter, r *http.Request) {
