@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/discovery"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 )
 
@@ -50,6 +51,7 @@ type joinState struct {
 type memberState struct {
 	ClusterID string `json:"cluster_id"`
 	ControllerEndpoint string `json:"controller_endpoint"`
+	ControllerEndpoints []string `json:"controller_endpoints,omitempty"`
 	ControllerPort int `json:"controller_port"`
 	DeviceID string `json:"device_id"`
 	DeviceName string `json:"device_name"`
@@ -202,7 +204,7 @@ func StartJoin(ctx context.Context, invitationJSON, deviceName string) (JoinStat
 	}
 
 	state := joinState{
-		Invitation: func() pairing.Invitation { invitation.Endpoint = usedEndpoint; invitation.Endpoints = nil; return invitation }(),
+		Invitation: func() pairing.Invitation { invitation.Endpoint = usedEndpoint; return invitation }(),
 		RequestID: pending.RequestID,
 		DeviceID: deviceID,
 		DeviceName: deviceName,
@@ -323,6 +325,7 @@ func persistMembership(configDir string, state joinState, membership pairing.Mem
 	member := memberState{
 		ClusterID: state.Invitation.ClusterID,
 		ControllerEndpoint: state.Invitation.Endpoint,
+		ControllerEndpoints: append([]string(nil), state.Invitation.Endpoints...),
 		ControllerPort: state.Invitation.Port,
 		DeviceID: state.DeviceID,
 		DeviceName: state.DeviceName,
@@ -380,6 +383,8 @@ type ControllerConnection struct {
 	CheckedAtUTC time.Time `json:"checked_at_utc"`
 }
 
+var ErrControllerRejected = errors.New("controller rejected this device certificate; the device may have been revoked")
+
 func CheckControllerConnection(ctx context.Context) (ControllerConnection, error) {
 	configDir, err := localConfigDirectory()
 	if err != nil { return ControllerConnection{}, err }
@@ -395,18 +400,83 @@ func CheckControllerConnection(ctx context.Context) (ControllerConnection, error
 	if member.ClusterID == "" || member.ControllerEndpoint == "" || member.ControllerPort < 1 || member.ControllerPort > 65535 {
 		return ControllerConnection{}, errors.New("saved controller connection information is incomplete")
 	}
+
+	endpoints := make([]string, 0, 12)
+	seen := make(map[string]bool)
+	addEndpoint := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] || len(endpoints) >= 12 { return }
+		if ip := net.ParseIP(value); ip != nil {
+			if !ip.IsPrivate() { return }
+		} else if !strings.HasSuffix(strings.ToLower(value), ".local") || strings.ContainsAny(value, ":[]/\\ ") {
+			return
+		}
+		seen[value] = true
+		endpoints = append(endpoints, value)
+	}
+	addEndpoint(member.ControllerEndpoint)
+	for _, endpoint := range member.ControllerEndpoints { addEndpoint(endpoint) }
+
+	var lastErr error
+	for _, endpoint := range endpoints {
+		checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		result, checkErr := checkControllerAtEndpoint(checkCtx, member, endpoint)
+		cancel()
+		if checkErr == nil {
+			if err := saveControllerEndpoint(path, &member, endpoint); err != nil {
+				return ControllerConnection{}, err
+			}
+			return result, nil
+		}
+		if errors.Is(checkErr, ErrControllerRejected) { return ControllerConnection{}, checkErr }
+		lastErr = checkErr
+	}
+
+	// DHCP or interface changes can invalidate the old address. Discover
+	// candidates again, but only try records advertising this exact cluster ID.
+	discoveryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	candidates, discoverErr := discovery.Browse(discoveryCtx, 2*time.Second)
+	cancel()
+	if discoverErr == nil {
+		for _, candidate := range candidates {
+			if candidate.ClusterID != member.ClusterID { continue }
+			host := strings.TrimSuffix(strings.TrimSpace(candidate.HostName), ".")
+			if host != "" && !strings.HasSuffix(strings.ToLower(host), ".local") { host += ".local" }
+			try := []string{host}
+			try = append(try, candidate.Addresses...)
+			for _, endpoint := range try {
+				if endpoint == "" { continue }
+				checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				result, checkErr := checkControllerAtEndpoint(checkCtx, member, endpoint)
+				cancel()
+				if checkErr == nil {
+					member.ControllerEndpoints = append([]string(nil), candidate.Addresses...)
+					if err := saveControllerEndpoint(path, &member, endpoint); err != nil {
+						return ControllerConnection{}, err
+					}
+					return result, nil
+				}
+				if errors.Is(checkErr, ErrControllerRejected) { return ControllerConnection{}, checkErr }
+				lastErr = checkErr
+			}
+		}
+	} else if lastErr == nil {
+		lastErr = discoverErr
+	}
+	if lastErr == nil { lastErr = errors.New("no reachable controller endpoint for this cluster was found") }
+	return ControllerConnection{}, fmt.Errorf("controller connection check failed: %w", lastErr)
+}
+
+func checkControllerAtEndpoint(ctx context.Context, member memberState, endpoint string) (ControllerConnection, error) {
 	root, err := x509.ParseCertificate(member.AuthorityDER)
 	if err != nil { return ControllerConnection{}, errors.New("saved cluster authority certificate is invalid") }
 	authorityPublic, ok := root.PublicKey.(ed25519.PublicKey)
 	if !ok { return ControllerConnection{}, errors.New("saved cluster authority key is invalid") }
-	invitation := pairing.Invitation{
-		Endpoint: member.ControllerEndpoint,
-		Port: member.ControllerPort,
-		AuthorityKey: authorityPublic,
-	}
-	client, err := newPinnedClient(invitation, member.ControllerEndpoint)
+	invitation := pairing.Invitation{Endpoint: endpoint, Port: member.ControllerPort, AuthorityKey: authorityPublic}
+	client, err := newPinnedClient(invitation, endpoint)
 	if err != nil { return ControllerConnection{}, err }
 	defer client.CloseIdleConnections()
+
 	leaf, err := x509.ParseCertificate(member.CertificateDER)
 	if err != nil { return ControllerConnection{}, errors.New("saved membership certificate is invalid") }
 	if len(member.PrivateKey) != ed25519.PrivateKeySize { return ControllerConnection{}, errors.New("saved device private key is invalid") }
@@ -417,17 +487,22 @@ func CheckControllerConnection(ctx context.Context) (ControllerConnection, error
 	}
 	transport := client.Transport.(*http.Transport)
 	transport.TLSClientConfig.Certificates = []tls.Certificate{clientCert}
-	endpoint := url.URL{
+	target := url.URL{
 		Scheme: "https",
-		Host: net.JoinHostPort(member.ControllerEndpoint, fmt.Sprint(member.ControllerPort)),
+		Host: net.JoinHostPort(endpoint, fmt.Sprint(member.ControllerPort)),
 		Path: "/v1/controller/health",
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil { return ControllerConnection{}, err }
 	response, err := client.Do(req)
-	if err != nil { return ControllerConnection{}, fmt.Errorf("controller connection check failed: %w", err) }
+	if err != nil { return ControllerConnection{}, err }
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK { return ControllerConnection{}, fmt.Errorf("controller returned %s", response.Status) }
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		return ControllerConnection{}, fmt.Errorf("%w (%s)", ErrControllerRejected, response.Status)
+	}
+	if response.StatusCode != http.StatusOK {
+		return ControllerConnection{}, fmt.Errorf("controller returned %s", response.Status)
+	}
 	var result struct { Status string `json:"status"`; ClusterID string `json:"cluster_id"` }
 	if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&result); err != nil {
 		return ControllerConnection{}, errors.New("controller returned invalid health data")
@@ -438,7 +513,16 @@ func CheckControllerConnection(ctx context.Context) (ControllerConnection, error
 	return ControllerConnection{
 		Status: "connected",
 		ClusterID: result.ClusterID,
-		Endpoint: member.ControllerEndpoint,
+		Endpoint: endpoint,
 		CheckedAtUTC: time.Now().UTC(),
 	}, nil
+}
+
+func saveControllerEndpoint(path string, member *memberState, endpoint string) error {
+	if member.ControllerEndpoint == endpoint { return nil }
+	member.ControllerEndpoint = endpoint
+	raw, err := json.MarshalIndent(member, "", "  ")
+	if err != nil { return fmt.Errorf("encode updated controller address: %w", err) }
+	if err := secureWrite(path, raw); err != nil { return fmt.Errorf("save updated controller address: %w", err) }
+	return nil
 }
