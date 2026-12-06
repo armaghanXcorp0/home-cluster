@@ -29,7 +29,11 @@ type Invitation struct {
 	CreatedAtUTC time.Time `json:"created_at_utc"`
 	ExpiresAtUTC time.Time `json:"expires_at_utc"`
 	AuthorityKey []byte    `json:"authority_public_key"`
+		Endpoint string `json:"endpoint,omitempty"`
+		Port int `json:"port,omitempty"`
 	Signature    []byte    `json:"signature"`
+	Endpoint     string    `json:"endpoint,omitempty"`
+	Port         int       `json:"port,omitempty"`
 }
 
 type PairingRequest struct {
@@ -195,7 +199,9 @@ func GenerateDeviceIdentity() (ed25519.PublicKey, ed25519.PrivateKey, error) {
 
 // CreateInvitation returns a short-lived one-time token exactly once. The
 // caller must display it to the intended joining user and never log it.
-func (a *Authority) CreateInvitation() (Invitation, error) {
+func (a *Authority) CreateInvitation() (Invitation, error) { return a.CreateInvitationAt("", 0) }
+
+func (a *Authority) CreateInvitationAt(endpoint string, port int) (Invitation, error) {
 	idBytes := make([]byte, 16)
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(idBytes); err != nil {
@@ -212,6 +218,8 @@ func (a *Authority) CreateInvitation() (Invitation, error) {
 		CreatedAtUTC: now,
 		ExpiresAtUTC: now.Add(InvitationLifetime),
 		AuthorityKey: append([]byte(nil), a.public...),
+		Endpoint: endpoint,
+		Port: port,
 	}
 	payload, err := signingPayload(invitation)
 	if err != nil {
@@ -519,6 +527,8 @@ func signingPayload(invitation Invitation) ([]byte, error) {
 		ID: invitation.ID, ClusterID: invitation.ClusterID, Token: invitation.Token,
 		CreatedAtUTC: invitation.CreatedAtUTC, ExpiresAtUTC: invitation.ExpiresAtUTC,
 		AuthorityKey: invitation.AuthorityKey,
+		Endpoint: invitation.Endpoint,
+		Port: invitation.Port,
 	}
 	return json.Marshal(payload)
 }

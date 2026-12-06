@@ -1,0 +1,199 @@
+package pairtransport
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/discovery"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
+)
+
+const DefaultPort = 38292
+
+type AuthorityProvider func() (*pairing.Authority, error)
+
+type Server struct {
+	hostname string
+	port int
+	authority AuthorityProvider
+	http *http.Server
+}
+
+func NewServer(hostname string, port int, authority AuthorityProvider) (*Server, error) {
+	hostname = strings.TrimSuffix(strings.TrimSpace(hostname), ".")
+	if hostname == "" { return nil, errors.New("hostname is required for the enrollment server") }
+	if port < 1 || port > 65535 { return nil, errors.New("enrollment port is invalid") }
+	if authority == nil { return nil, errors.New("cluster authority provider is required") }
+
+	s := &Server{hostname: hostname, port: port, authority: authority}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/enroll/request", s.handleEnrollmentRequest)
+	mux.HandleFunc("/v1/enroll/status/", s.handleEnrollmentStatus)
+	mux.HandleFunc("/v1/peer/health", s.handlePeerHealth)
+	s.http = &http.Server{
+		Handler: mux,
+		ReadHeaderTimeout: 4 * time.Second,
+		ReadTimeout: 8 * time.Second,
+		WriteTimeout: 8 * time.Second,
+		IdleTimeout: 30 * time.Second,
+		MaxHeaderBytes: 8 << 10,
+	}
+	return s, nil
+}
+
+func (s *Server) tlsConfig() *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ClientAuth: tls.RequestClientCert,
+		GetCertificate: func(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			authority, err := s.authority()
+			if err != nil { return nil, fmt.Errorf("cluster has not been initialized on this computer") }
+			names := []string{s.hostname}
+			if !strings.HasSuffix(strings.ToLower(s.hostname), ".local") { names = append(names, s.hostname+".local") }
+			certificate, err := authority.ServerCertificate(names)
+			if err != nil { return nil, err }
+			return &certificate, nil
+		},
+	}
+}
+
+func (s *Server) Serve(ctx context.Context) error {
+	listeners, addresses, err := listenOnPrivateInterfaces(s.port)
+	if err != nil { return err }
+	defer func(){ for _, listener := range listeners { _ = listener.Close() } }()
+
+	advertisement, advertErr := discovery.Advertise(s.hostname, s.port, "")
+	if advertErr == nil { defer advertisement.Shutdown() }
+
+	errs := make(chan error, len(listeners))
+	var wg sync.WaitGroup
+	config := s.tlsConfig()
+	for _, listener := range listeners {
+		wg.Add(1)
+		go func(listener net.Listener) {
+			defer wg.Done()
+			err := s.http.Serve(tls.NewListener(listener, config))
+			if !errors.Is(err, http.ErrServerClosed) { errs <- err; return }
+			errs <- nil
+		}(listener)
+	}
+
+	done := make(chan struct{})
+	go func(){
+		select {
+		case <-ctx.Done():
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			_ = s.http.Shutdown(shutdownCtx)
+		case err := <-errs:
+			if err != nil {
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				defer cancel()
+				_ = s.http.Shutdown(shutdownCtx)
+			}
+		}
+		close(done)
+	}()
+
+	<-done
+	wg.Wait()
+	select {
+	case err := <-errs:
+		if err != nil { return err }
+	default:
+	}
+	if ctx.Err() != nil { return nil }
+	if advertErr != nil {
+		fmt.Fprintf(os.Stderr, "HomeCluster: mDNS advertisement unavailable: %v\n", advertErr)
+	}
+	fmt.Fprintf(os.Stderr, "HomeCluster: enrollment listener stopped on %s\n", strings.Join(addresses, ", "))
+	return nil
+}
+
+func listenOnPrivateInterfaces(port int) ([]net.Listener, []string, error) {
+	interfaces, err := net.Interfaces()
+	if err != nil { return nil, nil, fmt.Errorf("list network interfaces: %w", err) }
+	addresses := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 { continue }
+		ifaceAddresses, err := iface.Addrs()
+		if err != nil { continue }
+		for _, address := range ifaceAddresses {
+			ip, _, err := net.ParseCIDR(address.String())
+			if err != nil || ip == nil || !ip.IsPrivate() { continue }
+			endpoint := net.JoinHostPort(ip.String(), fmt.Sprint(port))
+			if !seen[endpoint] { seen[endpoint] = true; addresses = append(addresses, endpoint) }
+		}
+	}
+	sort.Strings(addresses)
+	if len(addresses) == 0 { return nil, nil, errors.New("no private LAN address is available for device pairing") }
+	listeners := make([]net.Listener, 0, len(addresses))
+	for _, address := range addresses {
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			for _, open := range listeners { _ = open.Close() }
+			return nil, nil, fmt.Errorf("listen on private LAN address %s: %w", address, err)
+		}
+		listeners = append(listeners, listener)
+	}
+	return listeners, addresses, nil
+}
+
+func (s *Server) handleEnrollmentRequest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { w.Header().Set("Allow", http.MethodPost); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if r.TLS == nil { http.Error(w, "TLS is required", http.StatusUpgradeRequired); return }
+	r.Body = http.MaxBytesReader(w, r.Body, 12<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request pairing.PairingRequest
+	if err := decoder.Decode(&request); err != nil { http.Error(w, "invalid pairing request", http.StatusBadRequest); return }
+	if err := decoder.Decode(&struct{}{}); err != io.EOF { http.Error(w, "request must contain one JSON object", http.StatusBadRequest); return }
+	authority, err := s.authority()
+	if err != nil { http.Error(w, "cluster is not initialized on this computer", http.StatusServiceUnavailable); return }
+	pending, err := authority.RequestPairing(request)
+	if err != nil { http.Error(w, err.Error(), http.StatusForbidden); return }
+	w.WriteHeader(http.StatusAccepted)
+	writeJSON(w, pending)
+}
+
+func (s *Server) handleEnrollmentStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if r.TLS == nil { http.Error(w, "TLS is required", http.StatusUpgradeRequired); return }
+	requestID := strings.TrimPrefix(r.URL.Path, "/v1/enroll/status/")
+	if requestID == "" || strings.Contains(requestID, "/") { http.NotFound(w, r); return }
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if token == "" { http.Error(w, "enrollment token required", http.StatusUnauthorized); return }
+	authority, err := s.authority()
+	if err != nil { http.Error(w, "cluster is not initialized on this computer", http.StatusServiceUnavailable); return }
+	status, certificate, err := authority.EnrollmentStatus(requestID, token)
+	if err != nil { http.Error(w, err.Error(), http.StatusForbidden); return }
+	writeJSON(w, map[string]any{"status": status, "membership": certificate})
+}
+
+func (s *Server) handlePeerHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 { http.Error(w, "approved device certificate required", http.StatusUnauthorized); return }
+	authority, err := s.authority()
+	if err != nil { http.Error(w, "cluster is not initialized on this computer", http.StatusServiceUnavailable); return }
+	deviceID, err := authority.VerifyMemberCertificate(r.TLS.PeerCertificates[0].Raw, time.Now())
+	if err != nil { http.Error(w, "device membership is not trusted", http.StatusForbidden); return }
+	writeJSON(w, map[string]any{"status": "ok", "device_id": deviceID, "cluster_id": r.TLS.PeerCertificates[0].Issuer.CommonName})
+}
+
+func writeJSON(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_ = json.NewEncoder(w).Encode(value)
+}
