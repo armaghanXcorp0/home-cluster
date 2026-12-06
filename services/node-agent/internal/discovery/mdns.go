@@ -22,7 +22,7 @@ type Candidate struct {
 	Instance  string   `json:"instance"`
 	HostName  string   `json:"host_name"`
 	Port      int      `json:"port"`
-	NodeID    string   `json:"node_id,omitempty"`
+	ClusterID string   `json:"cluster_id,omitempty"`
 	Addresses []string `json:"addresses"`
 }
 
@@ -46,7 +46,7 @@ func Advertise(instance string, port int, nodeID string) (*Advertisement, error)
 
 	text := []string{ProtocolTXT}
 	if nodeID != "" {
-		text = append(text, "node_id="+nodeID)
+		text = append(text, "cluster_id="+nodeID)
 	}
 	server, err := zeroconf.Register(instance, ServiceType, ServiceDomain, port, text, nil)
 	if err != nil {
@@ -105,8 +105,8 @@ func Browse(ctx context.Context, wait time.Duration) ([]Candidate, error) {
 				Port:     entry.Port,
 			}
 			for _, value := range entry.Text {
-				if key, val, found := strings.Cut(value, "="); found && key == "node_id" {
-					candidate.NodeID = val
+				if key, val, found := strings.Cut(value, "="); found && key == "cluster_id" {
+					candidate.ClusterID = val
 				}
 			}
 			for _, address := range entry.AddrIPv4 {

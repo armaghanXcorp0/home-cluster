@@ -10,6 +10,7 @@ import (
 	"os"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/clusterstate"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairtransport"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/discovery"
 )
 
 const (
@@ -61,6 +63,8 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/pairing/", server.handlePairing)
 	mux.HandleFunc("/v1/join", server.handleJoin)
 	mux.HandleFunc("/v1/join/status", server.handleJoinStatus)
+	mux.HandleFunc("/v1/discovery", server.handleDiscovery)
+	mux.HandleFunc("/v1/join/controller-health", server.handleControllerHealth)
 	server.http = &http.Server{
 		Addr:              ListenAddress,
 		Handler:           server.authenticated(mux),
@@ -129,6 +133,21 @@ func isLoopbackRequest(remoteAddress string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) handleDiscovery(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	seconds := 4
+	if raw := r.URL.Query().Get("seconds"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 10 { http.Error(w, "discovery seconds must be between 1 and 10", http.StatusBadRequest); return }
+		seconds = value
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(seconds+1)*time.Second)
+	defer cancel()
+	candidates, err := discovery.Browse(ctx, time.Duration(seconds)*time.Second)
+	if err != nil { http.Error(w, "LAN discovery could not be started", http.StatusServiceUnavailable); return }
+	writeJSON(w, map[string]any{"candidates": candidates, "scanned_at_utc": time.Now().UTC()})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

@@ -297,6 +297,39 @@ fn get_join_status() -> Result<Value, String> {
     join_api_request(Method::GET, "/v1/join/status", None)
 }
 
+
+#[tauri::command]
+fn discover_devices(seconds: Option<u8>) -> Result<Value, String> {
+    let window = seconds.unwrap_or(4);
+    if !(1..=10).contains(&window) {
+        return Err("Discovery duration must be between 1 and 10 seconds.".to_string());
+    }
+    let (client, token) = agent_client_with_timeout(Duration::from_secs(window as u64 + 4))?;
+    let response = client
+        .get(format!("{AGENT_BASE_URL}/v1/discovery?seconds={window}"))
+        .bearer_auth(token)
+        .send()
+        .map_err(|_| "Could not reach the local HomeCluster agent to scan the network.".to_string())?
+        .error_for_status()
+        .map_err(|_| "The local agent could not scan the network. Check that multicast discovery is enabled.".to_string())?;
+    response.json::<Value>()
+        .map_err(|_| "The local agent returned invalid discovery data.".to_string())
+}
+
+#[tauri::command]
+fn get_controller_connection_status() -> Result<Value, String> {
+    let (client, token) = agent_client_with_timeout(Duration::from_secs(12))?;
+    let response = client
+        .get(format!("{AGENT_BASE_URL}/v1/join/controller-health"))
+        .bearer_auth(token)
+        .send()
+        .map_err(|_| "Could not check the connected cluster controller.".to_string())?
+        .error_for_status()
+        .map_err(|_| "The connected cluster controller is not reachable or the membership is missing.".to_string())?;
+    response.json::<Value>()
+        .map_err(|_| "The cluster controller returned invalid status data.".to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -311,7 +344,9 @@ fn main() {
             reject_pairing_request,
             revoke_pairing_device,
             join_cluster,
-            get_join_status
+            get_join_status,
+            discover_devices,
+            get_controller_connection_status
         ])
         .run(tauri::generate_context!())
         .expect("failed to run HomeCluster desktop application");

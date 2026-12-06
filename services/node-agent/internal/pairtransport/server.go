@@ -41,6 +41,7 @@ func NewServer(hostname string, port int, authority AuthorityProvider) (*Server,
 	mux.HandleFunc("/v1/enroll/request", s.handleEnrollmentRequest)
 	mux.HandleFunc("/v1/enroll/status/", s.handleEnrollmentStatus)
 	mux.HandleFunc("/v1/peer/health", s.handlePeerHealth)
+	mux.HandleFunc("/v1/controller/health", s.handleControllerHealth)
 	s.http = &http.Server{
 		Handler: mux,
 		ReadHeaderTimeout: 4 * time.Second,
@@ -61,6 +62,7 @@ func (s *Server) tlsConfig() *tls.Config {
 			if err != nil { return nil, fmt.Errorf("cluster has not been initialized on this computer") }
 			names := []string{s.hostname}
 			if !strings.HasSuffix(strings.ToLower(s.hostname), ".local") { names = append(names, s.hostname+".local") }
+			if addresses, addressErr := PrivateLANAddresses(); addressErr == nil { names = append(names, addresses...) }
 			certificate, err := authority.ServerCertificate(names)
 			if err != nil { return nil, err }
 			return &certificate, nil
@@ -73,7 +75,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err != nil { return err }
 	defer func(){ for _, listener := range listeners { _ = listener.Close() } }()
 
-	advertisement, advertErr := discovery.Advertise(s.hostname, s.port, "")
+	clusterID := ""
+	if authority, authorityErr := s.authority(); authorityErr == nil { clusterID = authority.ClusterID() }
+	advertisement, advertErr := discovery.Advertise(s.hostname, s.port, clusterID)
 	if advertErr == nil { defer advertisement.Shutdown() }
 
 	errs := make(chan error, len(listeners))
@@ -206,6 +210,14 @@ func (s *Server) handleEnrollmentStatus(w http.ResponseWriter, r *http.Request) 
 	status, certificate, err := authority.EnrollmentStatus(requestID, token)
 	if err != nil { http.Error(w, err.Error(), http.StatusForbidden); return }
 	writeJSON(w, map[string]any{"status": status, "membership": certificate})
+}
+
+func (s *Server) handleControllerHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if r.TLS == nil { http.Error(w, "TLS is required", http.StatusUpgradeRequired); return }
+	authority, err := s.authority()
+	if err != nil { http.Error(w, "cluster is not initialized on this computer", http.StatusServiceUnavailable); return }
+	writeJSON(w, map[string]any{"status": "ok", "cluster_id": authority.ClusterID(), "server_time_utc": time.Now().UTC()})
 }
 
 func (s *Server) handlePeerHealth(w http.ResponseWriter, r *http.Request) {

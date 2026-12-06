@@ -49,6 +49,8 @@ type joinState struct {
 
 type memberState struct {
 	ClusterID string `json:"cluster_id"`
+	ControllerEndpoint string `json:"controller_endpoint"`
+	ControllerPort int `json:"controller_port"'
 	DeviceID string `json:"device_id"`
 	DeviceName string `json:"device_name"`
 	PrivateKey []byte `json:"device_private_key"`
@@ -263,6 +265,8 @@ func CheckJoin(ctx context.Context) (JoinStatus, error) {
 		Status: result.Status,
 		RequestID: state.RequestID,
 		ClusterID: state.Invitation.ClusterID,
+		ControllerEndpoint: state.Invitation.Endpoint,
+		ControllerPort: state.Invitation.Port,
 		DeviceID: state.DeviceID,
 		DeviceName: state.DeviceName,
 	}
