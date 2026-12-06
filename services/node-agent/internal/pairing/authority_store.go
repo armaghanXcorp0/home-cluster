@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 )
 
 func NewAuthorityFromPrivateKey(clusterID string, privateKey ed25519.PrivateKey) (*Authority, error) {
@@ -54,6 +56,7 @@ func (a *Authority) loadState() error {
 	}
 	if err != nil { return fmt.Errorf("inspect pairing state: %w", err) }
 	if !info.Mode().IsRegular() { return errors.New("pairing state path is not a regular file") }
+	if err := securefile.CheckPrivateFile(info); err != nil { return err }
 	raw, err := os.ReadFile(a.statePath)
 	if err != nil { return fmt.Errorf("read pairing state: %w", err) }
 	var state persistedState

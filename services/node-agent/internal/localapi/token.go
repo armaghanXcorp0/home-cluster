@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 )
 
 const (
@@ -33,6 +35,7 @@ func LoadOrCreateToken() (string, error) {
 		if !info.Mode().IsRegular() {
 			return "", errors.New("agent token path is not a regular file")
 		}
+		if err := securefile.CheckPrivateFile(info); err != nil { return "", err }
 		raw, err := os.ReadFile(tokenPath)
 		if err != nil {
 			return "", fmt.Errorf("read agent token: %w", err)

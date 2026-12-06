@@ -49,6 +49,11 @@ type MembershipCertificate struct {
 	AuthorityDER   []byte `json:"authority_der"`
 }
 
+type MemberDevice struct {
+	DeviceID string `json:"device_id"`
+	Status string `json:"status"`
+}
+
 type PendingDevice struct {
 	RequestID    string    `json:"request_id"`
 	DeviceID     string    `json:"device_id"`
@@ -377,6 +382,19 @@ func (a *Authority) RevokeDevice(deviceID string) error {
 		return fmt.Errorf("persist device revocation: %w", err)
 	}
 	return nil
+}
+
+func (a *Authority) ListMembers() []MemberDevice {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	result := make([]MemberDevice, 0, len(a.members))
+	for id := range a.members {
+		status := "active"
+		if a.revoked[id] { status = "revoked" }
+		result = append(result, MemberDevice{DeviceID: id, Status: status})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].DeviceID < result[j].DeviceID })
+	return result
 }
 
 func (a *Authority) IsDeviceActive(deviceID string) bool {

@@ -199,6 +199,10 @@ func (s *Server) handlePairing(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"pending": authority.ListPendingRequests()})
 		return
 	}
+	if len(parts) == 3 && parts[2] == "devices" && r.Method == http.MethodGet {
+		writeJSON(w, map[string]any{"devices": authority.ListMembers()})
+		return
+	}
 	if len(parts) == 5 && parts[2] == "pending" {
 		requestID := parts[3]
 		if parts[4] == "approve" && r.Method == http.MethodPost {
