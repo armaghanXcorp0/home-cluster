@@ -10,7 +10,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/armaghanXcorp0/home-cluster/services/node-agent/internal/pairing"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
 )
 
 func TestEnrollmentRequestWaitsForOwnerApproval(t *testing.T) {
