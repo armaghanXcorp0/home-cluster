@@ -316,3 +316,37 @@ func persistMembership(configDir string, state joinState, membership pairing.Mem
 	if err := secureWrite(path, raw); err != nil { return fmt.Errorf("save device membership: %w", err) }
 	return nil
 }
+
+func LoadMembershipStatus() (JoinStatus, error) {
+	configDir, err := localConfigDirectory()
+	if err != nil { return JoinStatus{}, err }
+	path := filepath.Join(configDir, membershipFile)
+	info, err := os.Lstat(path)
+	if err != nil { return JoinStatus{}, err }
+	if !info.Mode().IsRegular() { return JoinStatus{}, errors.New("membership file is not a regular file") }
+	if err := securefile.CheckPrivateFile(info); err != nil { return JoinStatus{}, err }
+	raw, err := os.ReadFile(path)
+	if err != nil { return JoinStatus{}, err }
+	var member memberState
+	if err := json.Unmarshal(raw, &member); err != nil { return JoinStatus{}, errors.New("saved membership file is invalid") }
+	if member.ClusterID == "" || member.DeviceID == "" || len(member.PrivateKey) != ed25519.PrivateKeySize {
+		return JoinStatus{}, errors.New("saved membership information is incomplete")
+	}
+	cert, err := x509.ParseCertificate(member.CertificateDER)
+	if err != nil { return JoinStatus{}, errors.New("saved membership certificate is invalid") }
+	root, err := x509.ParseCertificate(member.AuthorityDER)
+	if err != nil { return JoinStatus{}, errors.New("saved cluster authority certificate is invalid") }
+	if !ed25519.Verify(ed25519.PublicKey(root.PublicKey.(ed25519.PublicKey)), cert.RawTBSCertificate, cert.Signature) {
+		return JoinStatus{}, errors.New("saved membership certificate signature is invalid")
+	}
+	devicePublic := ed25519.PrivateKey(member.PrivateKey).Public().(ed25519.PublicKey)
+	if !devicePublic.Equal(cert.PublicKey) || cert.Subject.CommonName != member.DeviceID {
+		return JoinStatus{}, errors.New("saved membership does not match this device identity")
+	}
+	return JoinStatus{
+		Status: "joined",
+		ClusterID: member.ClusterID,
+		DeviceID: member.DeviceID,
+		DeviceName: member.DeviceName,
+	}, nil
+}

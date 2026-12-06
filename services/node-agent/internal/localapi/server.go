@@ -17,6 +17,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/clusterstate"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairtransport"
 )
 
 const (
@@ -58,6 +59,8 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/inventory", server.handleInventory)
 	mux.HandleFunc("/v1/cluster", server.handleCluster)
 	mux.HandleFunc("/v1/pairing/", server.handlePairing)
+	mux.HandleFunc("/v1/join", server.handleJoin)
+	mux.HandleFunc("/v1/join/status", server.handleJoinStatus)
 	server.http = &http.Server{
 		Addr:              ListenAddress,
 		Handler:           server.authenticated(mux),
@@ -227,6 +230,38 @@ func (s *Server) handlePairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.NotFound(w, r)
+}
+
+
+func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { w.Header().Set("Allow", http.MethodPost); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	r.Body = http.MaxBytesReader(w, r.Body, 20<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request struct {
+		InvitationJSON string `json:"invitation_json"`
+		DeviceName string `json:"device_name"`
+	}
+	if err := decoder.Decode(&request); err != nil { http.Error(w, "invalid join request", http.StatusBadRequest); return }
+	if err := decoder.Decode(&struct{}{}); err != io.EOF { http.Error(w, "request must contain one JSON object", http.StatusBadRequest); return }
+	result, err := pairtransport.StartJoin(r.Context(), request.InvitationJSON, request.DeviceName)
+	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+	w.WriteHeader(http.StatusAccepted)
+	writeJSON(w, result)
+}
+
+func (s *Server) handleJoinStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	result, err := pairtransport.CheckJoin(r.Context())
+	if err != nil {
+		if member, memberErr := pairtransport.LoadMembershipStatus(); memberErr == nil {
+			writeJSON(w, member)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, result)
 }
 
 func (s *Server) handleInventory(w http.ResponseWriter, r *http.Request) {
