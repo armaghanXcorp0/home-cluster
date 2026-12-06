@@ -1,0 +1,23 @@
+[Unit]
+Description=HomeCluster local node agent
+Documentation=https://github.com/armaghanXcorp0/home-cluster
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/homecluster-agent serve
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.config/com.homecluster.desktop
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target

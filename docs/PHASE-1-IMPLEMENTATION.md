@@ -1,7 +1,7 @@
 # Phase 1 Implementation Status
 
 **Branch:** feat/phase-1-desktop-foundation  
-**Milestone:** Desktop, agent, local API and discovery/pairing foundations.
+**Milestone:** Desktop, agent, local API, discovery and pairing foundations.
 
 ## Implemented source
 - [x] Tauri 2 desktop shell and React/TypeScript UI.
@@ -13,32 +13,35 @@
 - [x] Foreground agent server with signal-based graceful shutdown.
 - [x] mDNS discovery of untrusted candidate peers.
 - [x] One-time invitation, Ed25519 device proof, expiry/replay rejection and signed membership certificate primitives.
-- [x] Developer setup and implementation docs.
+- [x] Linux systemd user-service unit and install/uninstall scripts.
+- [x] CI workflows for Go tests/vet/build, frontend build and Linux Tauri build.
+- [x] Developer setup, service and implementation docs.
 
-## Verification not yet performed
-- [ ] Go 1.27.4 tests and race detector.
-- [ ] Linux desktop build and runtime on Pop!_OS.
-- [ ] Windows desktop build and installer.
-- [ ] mDNS discovery across two physical LAN devices.
-- [ ] Local API authentication from native desktop runtime.
-- [ ] Permission behavior for token storage on Windows and Linux.
+## Verification status
+- [ ] CI has not yet run on GitHub; inspect Actions after push.
+- [ ] Go race tests and vet need CI confirmation.
+- [ ] Linux desktop runtime on Pop!_OS needs physical-machine verification.
+- [ ] Windows desktop build and installer need a Windows runner/device.
+- [ ] mDNS discovery across two physical LAN devices needs validation.
+- [ ] Local API needs native desktop integration and token access.
+- [ ] Token permission behavior needs Windows/Linux validation.
 
-The current environment used for repository editing has Go 1.23.2 and no Rust/Cargo; Go 1.27.4 and native Tauri builds could not be executed here. Source commits must not be described as passing builds.
+The editing environment had Go 1.23.2 and no Rust/Cargo; native builds could not be executed here. Source commits must not be described as passing builds.
 
 ## Remaining Phase 1 work
-- [ ] Native Tauri bridge to local agent API and token access.
-- [ ] Agent process lifecycle managed by desktop app.
-- [ ] OS service installers and autostart controls.
+- [ ] Native Tauri bridge to local agent API and secure token access.
+- [ ] Desktop-managed agent process lifecycle.
+- [ ] Windows service installer and lifecycle controls.
 - [ ] Persist cluster authority securely.
 - [ ] Expose pairing API with owner approval and revocation.
 - [ ] Complete mutual-TLS peer transport.
-- [ ] Discovery UI and physical LAN validation.
+- [ ] Discovery and pairing UI.
 - [ ] Real RAM/GPU/disk/network/temperature inventory.
 
 ## Next order
 1. Implement the native Tauri bridge and managed process lifecycle.
-2. Add service install/uninstall and start/stop controls.
-3. Persist cluster authority using OS-protected storage.
-4. Finish pairing API, approval UX, revocation and TLS.
+2. Complete Windows service install/uninstall and start/stop controls.
+3. Persist cluster authority securely using OS-protected storage.
+4. Finish pairing API, approval UX, revocation and mutual TLS.
 5. Validate discovery/pairing on multiple physical Windows/Linux devices.
 6. Only then begin resource scheduling and shared storage.

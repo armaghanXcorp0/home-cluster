@@ -1,0 +1,66 @@
+name: HomeCluster CI
+
+on:
+  push:
+    branches: ["main", "feat/**"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  node-agent:
+    name: Go node-agent tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: services/node-agent/go.sum
+      - name: Download modules
+        working-directory: services/node-agent
+        run: go mod download
+      - name: Test
+        working-directory: services/node-agent
+        run: go test -race ./...
+      - name: Vet
+        working-directory: services/node-agent
+        run: go vet ./...
+      - name: Build Linux agent
+        working-directory: services/node-agent
+        run: go build -trimpath -ldflags="-s -w" -o ../../dist/homecluster-agent ./cmd/homecluster-agent
+
+  desktop:
+    name: Desktop frontend checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.12"
+          cache: npm
+      - name: Install dependencies
+        run: npm install
+      - name: TypeScript and Vite build
+        run: npm run web:build
+
+  linux-desktop:
+    name: Tauri Linux build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.12"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Install JavaScript dependencies
+        run: npm install
+      - name: Build desktop bundle
+        run: npm run build:desktop
