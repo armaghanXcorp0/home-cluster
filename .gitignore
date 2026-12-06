@@ -1,0 +1,29 @@
+# Node
+node_modules/
+apps/desktop/dist/
+dist/
+.npm/
+
+# Rust / Tauri
+target/
+**/target/
+apps/desktop/src-tauri/gen/
+
+# Go
+*.exe
+*.test
+*.out
+coverage/
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.local

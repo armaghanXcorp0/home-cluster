@@ -1,9 +1,9 @@
 # HomeCluster — Phase 0 Architecture Baseline
 
 **Status:** Proposed architecture; implementation and physical validation pending  
-**Repository:** \`armaghanXcorp0/home-cluster\`  
-**Default branch:** \`main\`  
-**Working branch:** \`docs/phase-0-architecture\`
+**Repository:** `armaghanXcorp0/home-cluster`  
+**Default branch:** `main`  
+**Working branch:** `docs/phase-0-architecture`
 
 > Product principle: Complex technology underneath. Simple decisions and controls on the screen.
 
@@ -121,7 +121,7 @@ Controller redundancy is a later feature. The first implementation must make the
 
 ### 4.4 Logical component diagram
 
-\`\`\`mermaid
+```mermaid
 flowchart TB
     U[User] --> UI[Desktop UI]
     UI --> TAURI[Tauri command boundary]
@@ -135,7 +135,7 @@ flowchart TB
     C --> POLICY[Permissions and Policy]
     C --> QUEUE[Future Workload Queue]
     B --> DB2[(Peer Local State)]
-\`\`\`
+```
 
 ### 4.5 Process boundary
 
@@ -192,7 +192,7 @@ Stable identity is based on cryptographic device identity, not the IP address. T
 
 ### 5.5 Device lifecycle
 
-\`\`\`mermaid
+```mermaid
 stateDiagram-v2
     [*] --> Unpaired
     Unpaired --> Discovered: Agent announcement
@@ -205,7 +205,7 @@ stateDiagram-v2
     Online --> Revoked: Owner revokes
     Offline --> Revoked: Owner revokes
     Revoked --> [*]
-\`\`\`
+```
 
 ## 6. Resource accounting and enforcement
 
@@ -345,7 +345,7 @@ Do not start replication until transfer integrity, interrupted transfer recovery
 
 This is the target structure, not a statement that these folders already exist.
 
-\`\`\`text
+```text
 home-cluster/
 ├── apps/
 │   └── desktop/
@@ -385,7 +385,7 @@ home-cluster/
 │   ├── decisions/
 │   └── diagrams/
 └── .github/workflows/
-\`\`\`
+```
 
 Keep platform-specific code behind small interfaces. Avoid creating packages for trivial types unless implementation complexity justifies them.
 

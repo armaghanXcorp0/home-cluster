@@ -1,0 +1,16 @@
+{
+  "name": "homecluster",
+  "private": true,
+  "version": "0.1.0",
+  "description": "HomeCluster desktop application and node agent workspace",
+  "workspaces": ["apps/desktop"],
+  "scripts": {
+    "dev:desktop": "npm run tauri --workspace @homecluster/desktop -- dev",
+    "build:desktop": "npm run tauri --workspace @homecluster/desktop -- build",
+    "web:dev": "npm run dev --workspace @homecluster/desktop",
+    "web:build": "npm run build --workspace @homecluster/desktop"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}
