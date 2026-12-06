@@ -72,13 +72,21 @@ func (s *Server) tlsConfig() *tls.Config {
 
 func (s *Server) Serve(ctx context.Context) error {
 	listeners, addresses, err := listenOnPrivateInterfaces(s.port)
-	if err != nil { return err }
-	defer func(){ for _, listener := range listeners { _ = listener.Close() } }()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		for _, listener := range listeners { _ = listener.Close() }
+	}()
 
 	clusterID := ""
-	if authority, authorityErr := s.authority(); authorityErr == nil { clusterID = authority.ClusterID() }
+	if authority, authorityErr := s.authority(); authorityErr == nil {
+		clusterID = authority.ClusterID()
+	}
 	advertisement, advertErr := discovery.Advertise(s.hostname, s.port, clusterID)
-	if advertErr == nil { defer advertisement.Shutdown() }
+	if advertErr == nil {
+		defer advertisement.Shutdown()
+	}
 
 	errs := make(chan error, len(listeners))
 	var wg sync.WaitGroup
@@ -88,41 +96,36 @@ func (s *Server) Serve(ctx context.Context) error {
 		go func(listener net.Listener) {
 			defer wg.Done()
 			err := s.http.Serve(tls.NewListener(listener, config))
-			if !errors.Is(err, http.ErrServerClosed) { errs <- err; return }
-			errs <- nil
+			if errors.Is(err, http.ErrServerClosed) { errs <- nil; return }
+			errs <- err
 		}(listener)
 	}
 
-	done := make(chan struct{})
-	go func(){
-		select {
-		case <-ctx.Done():
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			defer cancel()
-			_ = s.http.Shutdown(shutdownCtx)
-		case err := <-errs:
-			if err != nil {
-				shutdownCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-				defer cancel()
-				_ = s.http.Shutdown(shutdownCtx)
-			}
-		}
-		close(done)
-	}()
-
-	<-done
-	wg.Wait()
+	var serveErr error
 	select {
-	case err := <-errs:
-		if err != nil { return err }
-	default:
+	case <-ctx.Done():
+	case serveErr = <-errs:
 	}
-	if ctx.Err() != nil { return nil }
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	_ = s.http.Shutdown(shutdownCtx)
+	cancel()
+	wg.Wait()
+
+	for len(errs) > 0 {
+		err := <-errs
+		if serveErr == nil && err != nil { serveErr = err }
+	}
+	if serveErr != nil {
+		return serveErr
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	if advertErr != nil {
 		fmt.Fprintf(os.Stderr, "HomeCluster: mDNS advertisement unavailable: %v\n", advertErr)
 	}
-	fmt.Fprintf(os.Stderr, "HomeCluster: enrollment listener stopped on %s\n", strings.Join(addresses, ", "))
-	return nil
+	return fmt.Errorf("HomeCluster enrollment listener stopped unexpectedly on %s", strings.Join(addresses, ", "))
 }
 
 func PrivateLANAddresses() ([]string, error) {

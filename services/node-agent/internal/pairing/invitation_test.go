@@ -188,3 +188,37 @@ func TestEnrollmentServerCertificateIncludesPrivateLANIPAddresses(t *testing.T) 
 		t.Fatal("unlisted private IP must not verify")
 	}
 }
+
+func TestMemberHeartbeatOnlineStateAndRevocation(t *testing.T) {
+	authority, err := NewAuthority("heartbeat-cluster")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	publicKey, privateKey, err := GenerateDeviceIdentity()
+	if err != nil { t.Fatal(err) }
+	proof, err := BuildProof(invitation, "heartbeat-device", privateKey)
+	if err != nil { t.Fatal(err) }
+	pending, err := authority.RequestPairing(PairingRequest{
+		InvitationID: invitation.ID,
+		ClusterID: invitation.ClusterID,
+		Token: invitation.Token,
+		DeviceID: "heartbeat-device",
+		DeviceName: "Heartbeat computer",
+		DevicePublicKey: publicKey,
+		ProofSignature: proof,
+	})
+	if err != nil { t.Fatal(err) }
+	if _, err := authority.ApprovePending(pending.RequestID); err != nil { t.Fatal(err) }
+
+	if !authority.MarkSeen("heartbeat-device") { t.Fatal("approved member heartbeat should be accepted") }
+	members := authority.ListMembers()
+	if len(members) != 1 || !members[0].Online || members[0].LastSeenUTC == nil {
+		t.Fatalf("member should be online after heartbeat: %+v", members)
+	}
+	if err := authority.RevokeDevice("heartbeat-device"); err != nil { t.Fatal(err) }
+	if authority.MarkSeen("heartbeat-device") { t.Fatal("revoked member heartbeat must be rejected") }
+	members = authority.ListMembers()
+	if len(members) != 1 || members[0].Online || members[0].Status != "revoked" {
+		t.Fatalf("revoked member should be offline: %+v", members)
+	}
+}

@@ -147,3 +147,46 @@ func TestMemberHealthRequiresApprovedAndNonRevokedCertificate(t *testing.T) {
 		t.Fatalf("revoked member status = %d, body %s", revoked.Code, revoked.Body.String())
 	}
 }
+
+func TestControllerHealthRequiresApprovedMemberAndRejectsRevokedMember(t *testing.T) {
+	authority, err := pairing.NewAuthority("controller-health-cluster")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	publicKey, privateKey, err := pairing.GenerateDeviceIdentity()
+	if err != nil { t.Fatal(err) }
+	proof, err := pairing.BuildProof(invitation, "controller-health-device", privateKey)
+	if err != nil { t.Fatal(err) }
+	pending, err := authority.RequestPairing(pairing.PairingRequest{
+		InvitationID: invitation.ID,
+		ClusterID: invitation.ClusterID,
+		Token: invitation.Token,
+		DeviceID: "controller-health-device",
+		DeviceName: "Controller health test",
+		DevicePublicKey: publicKey,
+		ProofSignature: proof,
+	})
+	if err != nil { t.Fatal(err) }
+	membership, err := authority.ApprovePending(pending.RequestID)
+	if err != nil { t.Fatal(err) }
+
+	server, err := NewServer("owner", DefaultPort, func() (*pairing.Authority, error) { return authority, nil })
+	if err != nil { t.Fatal(err) }
+	request := httptest.NewRequest(http.MethodGet, "/v1/controller/health", nil)
+	request.TLS = &tls.ConnectionState{Version: tls.VersionTLS13}
+	withoutCert := httptest.NewRecorder()
+	server.handleControllerHealth(withoutCert, request)
+	if withoutCert.Code != http.StatusUnauthorized { t.Fatalf("missing certificate status = %d", withoutCert.Code) }
+
+	leaf, err := x509.ParseCertificate(membership.CertificateDER)
+	if err != nil { t.Fatal(err) }
+	request.TLS.PeerCertificates = []*x509.Certificate{leaf}
+	approved := httptest.NewRecorder()
+	server.handleControllerHealth(approved, request)
+	if approved.Code != http.StatusOK { t.Fatalf("approved member status = %d, body=%s", approved.Code, approved.Body.String()) }
+
+	if err := authority.RevokeDevice("controller-health-device"); err != nil { t.Fatal(err) }
+	revoked := httptest.NewRecorder()
+	server.handleControllerHealth(revoked, request)
+	if revoked.Code != http.StatusForbidden { t.Fatalf("revoked member status = %d, body=%s", revoked.Code, revoked.Body.String()) }
+}
