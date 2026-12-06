@@ -22,8 +22,10 @@ func TestHealthRequiresTokenAndRejectsBrowserOrigin(t *testing.T) {
 
 	handler := server.authenticated(http.HandlerFunc(server.handleHealth))
 
+	unauthorizedRequest := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
+	unauthorizedRequest.RemoteAddr = "127.0.0.1:50000"
 	unauthorized := httptest.NewRecorder()
-	handler.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
+	handler.ServeHTTP(unauthorized, unauthorizedRequest)
 	if unauthorized.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthorized status = %d, want %d", unauthorized.Code, http.StatusUnauthorized)
 	}
