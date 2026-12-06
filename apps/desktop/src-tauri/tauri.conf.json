@@ -30,6 +30,10 @@
     "active": true,
     "category": "Utility",
     "shortDescription": "A simple control center for your computers",
-    "longDescription": "Connect and coordinate your computers on your private local network."
+    "longDescription": "Connect and coordinate your computers on your private local network.",
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ]
   }
 }
