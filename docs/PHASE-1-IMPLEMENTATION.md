@@ -4,39 +4,43 @@
 
 ## Implemented source
 - [x] Tauri 2 desktop shell and React/TypeScript UI.
+- [x] Desktop app icons and Linux/Windows bundle configuration.
+- [x] Overview, create-cluster draft and join-cluster draft screens.
+- [x] Dashboard native command calls for local agent health and host inventory.
 - [x] Go host inventory CLI.
 - [x] Per-user 256-bit agent token.
 - [x] Loopback-only authenticated local API with health/inventory endpoints.
-- [x] Native Tauri commands for authenticated health and inventory requests; token remains in Rust host.
 - [x] Foreground agent server with graceful signal shutdown.
-- [x] mDNS candidate discovery (untrusted).
+- [x] mDNS discovery of untrusted candidate peers.
 - [x] One-time Ed25519 invitation/device-proof pairing primitives, expiry/replay rejection and signed membership certificate issuance.
 - [x] Linux systemd user-service unit and install/uninstall scripts.
-- [x] CI workflows for Go tests/vet/build, frontend build and Linux Tauri build.
-- [x] Developer and service documentation.
+- [x] Windows per-user Task Scheduler startup install/uninstall scripts.
+- [x] CI workflows for Go tests/vet/build, frontend build and Linux/Windows native checks.
+- [x] Developer, service, bridge and implementation documentation.
 
-## Not verified yet
-- [ ] GitHub Actions workflow result.
-- [ ] Go 1.27.4 race tests and vet.
-- [ ] Pop!_OS native Tauri build and runtime.
-- [ ] Windows build/installer and token ACL behavior.
-- [ ] Two-device physical LAN discovery.
-- [ ] End-to-end desktop bridge against a running local agent.
+## Verification
+- [x] Go node-agent tests/race detector/vet/build passed on GitHub Actions for commit 6431d0c.
+- [x] Frontend TypeScript/Vite build passed on GitHub Actions for commit 6431d0c.
+- [ ] Linux Tauri build — failed before icon assets were added; rerun after icon fix.
+- [ ] Windows native check — failed before icon assets were added; rerun after icon fix.
+- [ ] Windows installer / per-user task runtime needs a physical Windows test.
+- [ ] Pop!_OS native desktop runtime and local service need a physical-device test.
+- [ ] mDNS discovery across two physical LAN devices.
+- [ ] Complete pairing workflow and mutual TLS.
 
-The editing environment had Go 1.23.2 and no Rust/Cargo, so native compilation was not possible here. Do not treat source commits as successful builds.
+The repository editing environment does not run on the user's physical Windows/Pop!_OS machines. Source commits must not be described as physical-device acceptance.
 
-## Remaining Phase 1
-- [x] Overview calls native Tauri commands and displays actual local agent health/host inventory when connected.
-- [ ] Desktop-managed agent process lifecycle.
-- [ ] Windows service installer and lifecycle controls.
-- [ ] Secure persisted cluster authority.
-- [ ] Pairing API, owner approval UI, revocation and mutual TLS.
-- [ ] Discovery/pairing UI and physical LAN validation.
-- [ ] Real RAM/GPU/disk/network/temperature inventory.
+## Still not complete for Phase 1
+- [ ] Persist cluster authority securely.
+- [ ] Expose pairing request/approval API with owner confirmation and revocation.
+- [ ] Complete mutual-TLS peer transport and trust bootstrap.
+- [ ] Discovery, invite and approval screens wired to the protocol.
+- [ ] Validate two-device pairing and reconnect/revoke on physical Windows/Linux machines.
+- [ ] Real RAM/GPU/disk/network/temperature collection.
 
-## Next order
-1. Wire the native commands into dashboard UI with truthful unavailable/connected states.
-2. Add process lifecycle controls and Windows service installer.
-3. Persist cluster authority securely.
-4. Complete pairing API, approval UX, revocation and mutual TLS.
-5. Validate on multiple physical Windows/Linux devices.
+## Next milestones
+1. Rerun Windows/Linux native builds after adding app icons.
+2. Persist the cluster authority key and node identity using OS-protected storage.
+3. Implement request -> owner approval -> certificate issuance -> mutual TLS.
+4. Wire discovery and pairing UX to the protocol.
+5. Validate on the actual Linux laptops and Windows desktop.

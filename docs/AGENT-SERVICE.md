@@ -1,15 +1,15 @@
-# Node Agent Service
+# Node Agent Lifecycle
 
-## Linux user service
+The Go agent runs independently of the HomeCluster desktop window. Platform startup behavior is installed per user, without automatically granting the agent administrator/root privileges.
 
-The repository includes a systemd **user** unit. It runs as the logged-in user, not as root, and the local API remains bound to 127.0.0.1.
+## Linux (systemd user service)
 
 From the repository root:
 
     chmod +x scripts/install-agent-linux.sh scripts/uninstall-agent-linux.sh
     ./scripts/install-agent-linux.sh
 
-Check status and logs:
+Check status/logs:
 
     systemctl --user status homecluster-agent.service
     journalctl --user -u homecluster-agent.service -f
@@ -18,24 +18,40 @@ Stop/disable:
 
     systemctl --user disable --now homecluster-agent.service
 
-Uninstall the service and binary (keeps the token/config):
+Remove the service and binary while preserving the token/config:
 
     ./scripts/uninstall-agent-linux.sh
 
-To allow the user service to start after boot without an interactive login, systemd lingering can be enabled by an administrator with `loginctl enable-linger USERNAME`. HomeCluster does not enable lingering automatically.
+The agent runs as the current user, uses a loopback-only local API, and has a restrictive systemd sandbox. To run the user service after boot without an interactive login, systemd lingering can be enabled by an administrator with `loginctl enable-linger USERNAME`. HomeCluster does not enable lingering automatically.
+
+## Windows (per-user logon task)
+
+From an elevated or normal PowerShell session, at the repository root:
+
+    Set-ExecutionPolicy -Scope Process Bypass
+    .\scripts\install-agent-windows.ps1
+
+The script builds the agent into `%LOCALAPPDATA%\HomeCluster\bin`, registers a Task Scheduler task for the current user with a limited run level, and starts it. It starts again at that user's next logon and continues running after the desktop window closes.
+
+Check status:
+
+    Get-ScheduledTask -TaskName HomeClusterNodeAgent
+    Get-ScheduledTaskInfo -TaskName HomeClusterNodeAgent
+
+Stop:
+
+    Stop-ScheduledTask -TaskName HomeClusterNodeAgent
+
+Uninstall:
+
+    .\scripts\uninstall-agent-windows.ps1
+
+This is a per-user logon task, not a Windows Service. That is intentional in this milestone: the agent runs as the same user whose token is stored in that user's AppData directory. A true Windows Service needs a separate service identity, protected machine-level credential provisioning, ACL hardening, and installer/uninstaller testing before it should be shipped.
 
 ## Security notes
 
-- Service runs as the current user, without root privileges.
-- systemd sandboxing is enabled where supported.
-- The agent token remains in the user's config directory and is not deleted by uninstall.
-- The service only exposes a loopback API; LAN discovery is separate and does not authenticate peers.
-- Review the unit before installing it on a production machine.
-
-## Windows
-
-The Go agent can run in a terminal on Windows:
-
-    go run ./cmd/homecluster-agent serve
-
-A Windows Service wrapper/installer and native desktop-managed process lifecycle are not yet included. Do not register an ad-hoc service with an unreviewed third-party wrapper.
+- The agent runs as the current user, not root/Administrator.
+- The local API binds only to 127.0.0.1 and requires a random bearer token.
+- The token is stored under the user's config directory; it is not removed by these uninstall scripts.
+- LAN discovery does not grant trust or cluster access.
+- Review the scripts and service definition before using them on a production machine.
