@@ -104,17 +104,21 @@ func Browse(ctx context.Context, wait time.Duration) ([]Candidate, error) {
 				HostName: strings.TrimSuffix(entry.HostName, "."),
 				Port:     entry.Port,
 			}
+			protocolMatches := false
 			for _, value := range entry.Text {
+				if value == ProtocolTXT { protocolMatches = true }
 				if key, val, found := strings.Cut(value, "="); found && key == "cluster_id" {
 					candidate.ClusterID = val
 				}
 			}
+			if !protocolMatches { continue }
 			for _, address := range entry.AddrIPv4 {
-				candidate.Addresses = append(candidate.Addresses, address.String())
+				if IsPrivateAddress(address.String()) { candidate.Addresses = append(candidate.Addresses, address.String()) }
 			}
 			for _, address := range entry.AddrIPv6 {
-				candidate.Addresses = append(candidate.Addresses, address.String())
+				if IsPrivateAddress(address.String()) { candidate.Addresses = append(candidate.Addresses, address.String()) }
 			}
+			if len(candidate.Addresses) == 0 { continue }
 			key := candidate.HostName + ":" + fmt.Sprint(candidate.Port)
 			if existing, ok := byKey[key]; ok {
 				candidate.Addresses = append(candidate.Addresses, existing.Addresses...)

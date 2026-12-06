@@ -70,7 +70,7 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 		Handler:           server.authenticated(mux),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      5 * time.Second,
+		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    8 << 10,
 	}

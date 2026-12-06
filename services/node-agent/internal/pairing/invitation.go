@@ -453,10 +453,12 @@ func (a *Authority) RevokeDevice(deviceID string) error {
 		return errors.New("device is not a current cluster member")
 	}
 	previous := a.revoked[deviceID]
+	lastSeen, hadLastSeen := a.lastSeen[deviceID]
 	a.revoked[deviceID] = true
 	delete(a.lastSeen, deviceID)
 	if err := a.saveLocked(); err != nil {
 		a.revoked[deviceID] = previous
+		if hadLastSeen { a.lastSeen[deviceID] = lastSeen }
 		return fmt.Errorf("persist device revocation: %w", err)
 	}
 	return nil
