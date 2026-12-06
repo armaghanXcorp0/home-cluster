@@ -156,13 +156,9 @@ func (a *Authority) ClusterID() string { return a.clusterID }
 func (a *Authority) VerifyMemberCertificate(raw []byte, now time.Time) (string, error) {
 	cert, err := x509.ParseCertificate(raw)
 	if err != nil { return "", fmt.Errorf("parse member certificate: %w", err) }
-	parent := &x509.Certificate{
-		PublicKey: a.public,
-		IsCA: true,
-		BasicConstraintsValid: true,
-		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	if !ed25519.Verify(a.public, cert.RawTBSCertificate, cert.Signature) {
+		return "", errors.New("member certificate is not signed by this cluster authority")
 	}
-	if err := x509.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature, a.public); err != nil { return "", errors.New("member certificate is not signed by this cluster authority") }
 	if now.Before(cert.NotBefore) || now.After(cert.NotAfter) { return "", errors.New("member certificate has expired or is not yet valid") }
 	deviceID := cert.Subject.CommonName
 	if deviceID == "" || !a.IsDeviceActive(deviceID) { return "", errors.New("device membership is not active") }
