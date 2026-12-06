@@ -122,7 +122,8 @@ func isLoopbackRequest(remoteAddress string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	writeJSON(w, Health{
 		Status:        "ok",
 		Protocol:      Protocol,
@@ -156,7 +157,8 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleInventory(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleInventory(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
 	host, err := s.collector()
 	if err != nil {
 		http.Error(w, "inventory is temporarily unavailable", http.StatusServiceUnavailable)
