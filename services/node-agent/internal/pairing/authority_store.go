@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 )
 
 func NewAuthorityFromPrivateKey(clusterID string, privateKey ed25519.PrivateKey) (*Authority, error) {
@@ -29,9 +31,7 @@ func LoadAuthority(clusterID, privateKeyPath string) (*Authority, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("cluster authority key path is not a regular file")
 	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return nil, errors.New("cluster authority key permissions are too broad; expected owner-only access")
-	}
+	if err := securefile.CheckPrivateFile(info); err != nil { return nil, err }
 	privateKey, err := os.ReadFile(privateKeyPath)
 	if err != nil {
 		return nil, fmt.Errorf("read persisted cluster authority: %w", err)

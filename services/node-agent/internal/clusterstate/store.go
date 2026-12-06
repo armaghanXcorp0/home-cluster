@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 )
 
 const (
@@ -88,9 +90,7 @@ func (s *Store) LoadAuthorityPrivateKey() (ed25519.PrivateKey, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("cluster authority key path is not a regular file")
 	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return nil, errors.New("cluster authority key permissions are too broad; expected owner-only access")
-	}
+	if err := securefile.CheckPrivateFile(info); err != nil { return nil, err }
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read cluster authority key: %w", err)

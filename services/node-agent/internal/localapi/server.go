@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
@@ -35,6 +36,9 @@ type Server struct {
 	version      string
 	collector    func() (inventory.HostInventory, error)
 	clusterStore *clusterstate.Store
+	pairingMu    sync.Mutex
+	pairing      *pairing.Authority
+	pairingID    string
 	http         *http.Server
 }
 
@@ -163,7 +167,14 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
 func (s *Server) loadPairingAuthority() (*pairing.Authority, error) {
 	cluster, err := s.clusterStore.Load()
 	if err != nil { return nil, errors.New("create a cluster on this computer before configuring device pairing") }
-	return pairing.LoadAuthority(cluster.ID, s.clusterStore.AuthorityKeyPath())
+	s.pairingMu.Lock()
+	defer s.pairingMu.Unlock()
+	if s.pairing != nil && s.pairingID == cluster.ID { return s.pairing, nil }
+	authority, err := pairing.LoadAuthority(cluster.ID, s.clusterStore.AuthorityKeyPath())
+	if err != nil { return nil, err }
+	s.pairing = authority
+	s.pairingID = cluster.ID
+	return s.pairing, nil
 }
 
 // handlePairing is an owner-only loopback API. It must never be exposed directly
