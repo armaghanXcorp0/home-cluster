@@ -325,3 +325,11 @@ button:disabled { cursor: not-allowed; }
 .join-result-id { display: block; margin-top: 6px; color: #8a8f99; font-size: 8px; overflow-wrap: anywhere; }
 .join-security-footnote { display: flex; gap: 8px; align-items: flex-start; margin: 12px 0 0; color: #9a8b72; font-size: 8px; line-height: 1.6; }
 .integration-notice--warning { border-color: #f1e7d5; background: #fffaf2; }
+
+.nearby-panel { margin-bottom: 15px; min-height: 120px; }
+.nearby-list { margin-top: 8px; }
+.nearby-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid #eff2f6; }
+.controller-check-area { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 10px; }
+.controller-connected, .controller-disconnected { font-size: 8px; overflow-wrap: anywhere; }
+.controller-connected { color: #359573; }
+.controller-disconnected { color: #b66b4f; }

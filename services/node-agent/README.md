@@ -14,7 +14,7 @@ Inventory reports real hostname, OS, architecture, logical CPU count and UTC col
 - GET /v1/health
 - GET /v1/inventory
 
-Both require Authorization: Bearer <token>. Token is stored under the OS user configuration directory in com.homecluster.desktop/agent.token. The API rejects non-loopback peers, browser Origin headers, incorrect tokens and non-GET methods. Do not bind it to 0.0.0.0 or expose the token to browser JavaScript.
+Both require Authorization: Bearer <token>. Token is stored under the OS user configuration directory in com.homecluster.desktop/agent.token. The API rejects non-loopback peers, browser Origin headers, incorrect tokens and unsupported methods. The desktop can request mDNS discovery through the loopback API. Do not bind it to 0.0.0.0 or expose the token to browser JavaScript.
 
 ## Pairing primitives
 The pairing package creates short-lived one-time invitations, verifies Ed25519 device-key proof, rejects expiry/replay and issues cluster-authority-signed membership certificates. Authority is currently in-memory only; no pairing endpoint or owner-approval UI is wired. This is not production pairing until secure transport, persisted authority, approval UX and revocation are complete.

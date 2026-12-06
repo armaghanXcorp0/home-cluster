@@ -2,7 +2,7 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 type Screen = "overview" | "create" | "join" | "devices";
-type PairingInvitation = { id: string; cluster_id: string; token: string; created_at_utc: string; expires_at_utc: string; authority_public_key: string; signature: string; endpoint: string; port: number };
+type PairingInvitation = { id: string; cluster_id: string; token: string; created_at_utc: string; expires_at_utc: string; authority_public_key: string; signature: string; endpoint: string; endpoints?: string[]; port: number };
 type PendingDevice = { request_id: string; device_id: string; device_name: string; requested_at_utc: string; expires_at_utc: string };
 type MemberDevice = { device_id: string; status: string };
 type JoinResult = { status: string; request_id?: string; cluster_id?: string; device_id?: string; device_name?: string };
@@ -10,6 +10,8 @@ type AgentHealth = { status: string; protocol: string; agent_version: string; se
 type HostInventory = { hostname: string; operating_system: string; architecture: string; logical_processors: number; collected_at_utc: string };
 type ClusterMetadata = { id: string; name: string; controller_id: string; created_at_utc: string };
 type ClusterState = { configured: boolean; cluster: ClusterMetadata | null };
+type NearbyCandidate = { instance: string; host_name: string; port: number; cluster_id?: string; addresses: string[] };
+type ControllerConnection = { status: string; cluster_id: string; endpoint: string; checked_at_utc: string };
 
 function BrandMark() {
   return (
@@ -50,6 +52,12 @@ function App() {
   const [joinError, setJoinError] = useState("");
   const [joining, setJoining] = useState(false);
   const [checkingJoin, setCheckingJoin] = useState(false);
+  const [nearbyCandidates, setNearbyCandidates] = useState<NearbyCandidate[]>([]);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState("");
+  const [controllerConnection, setControllerConnection] = useState<ControllerConnection | null>(null);
+  const [checkingController, setCheckingController] = useState(false);
+  const [controllerError, setControllerError] = useState("");
 
   const checkAgent = async () => {
     setAgentState("checking");
@@ -152,13 +160,45 @@ function App() {
     setScreen("create");
   };
 
+  const discoverNearby = async () => {
+    setDiscovering(true);
+    setDiscoveryError("");
+    try {
+      const result = await invoke<{ candidates: NearbyCandidate[] }>("discover_devices", { seconds: 4 });
+      setNearbyCandidates(result.candidates ?? []);
+    } catch (error) {
+      setDiscoveryError(typeof error === "string" ? error : "Could not scan the local network. Check that the agent is running and multicast discovery is allowed.");
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const checkControllerConnection = async () => {
+    setCheckingController(true);
+    setControllerError("");
+    try {
+      const result = await invoke<ControllerConnection>("get_controller_connection_status");
+      setControllerConnection(result);
+    } catch (error) {
+      setControllerConnection(null);
+      setControllerError(typeof error === "string" ? error : "The cluster controller could not be reached.");
+    } finally {
+      setCheckingController(false);
+    }
+  };
+
   const openJoin = () => {
     setInviteCode("");
     setJoinName("This computer");
     setJoinTrusted(false);
     setJoinResult(null);
     setJoinError("");
+    setNearbyCandidates([]);
+    setDiscoveryError("");
+    setControllerConnection(null);
+    setControllerError("");
     setScreen("join");
+    void discoverNearby();
   };
 
   const submitJoin = async () => {
@@ -456,6 +496,34 @@ function App() {
               <h1>Connect to your network.</h1>
               <p>Paste the one-time invitation shared by the cluster owner. This computer will request access, and the owner must approve it before membership is issued.</p>
             </div>
+            <section className="panel nearby-panel">
+              <div className="panel-heading">
+                <div>
+                  <div className="eyebrow">LOCAL NETWORK DISCOVERY</div>
+                  <h2>Nearby HomeCluster computers</h2>
+                </div>
+                <button className="button button--secondary device-action-button" disabled={discovering} onClick={() => void discoverNearby()}>{discovering ? "Scanning…" : "Scan network"}</button>
+              </div>
+              <p className="device-panel-intro">Discovery finds HomeCluster controllers on this LAN. You still need a valid one-time invitation from the owner before joining.</p>
+              {discoveryError && <p className="agent-error" role="alert">{discoveryError}</p>}
+              {nearbyCandidates.length === 0 ? (
+                <p className="member-empty">{discovering ? "Searching this local network for HomeCluster computers…" : "No HomeCluster controllers were found in the last scan."}</p>
+              ) : (
+                <div className="nearby-list">
+                  {nearbyCandidates.map((candidate) => (
+                    <div className="nearby-row" key={candidate.host_name + ":" + candidate.port}>
+                      <div className="device-avatar">HC</div>
+                      <div className="device-list-copy">
+                        <strong>{candidate.instance || candidate.host_name}</strong>
+                        <span>{candidate.addresses.join(" · ") || candidate.host_name}:{candidate.port}</span>
+                        {candidate.cluster_id && <small>Cluster ID: {candidate.cluster_id}</small>}
+                      </div>
+                      <span className="member-status member-status--active">DISCOVERED</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
             <div className="flow-card join-flow-card">
               <div className="flow-progress"><span className="flow-progress-active" /><span className={joinResult ? "flow-progress-active" : ""} /><span /><span /></div>
               <div className="flow-card-heading">
@@ -503,6 +571,13 @@ function App() {
                     <strong>{joinResult.status === "joined" ? "Computer successfully joined" : joinResult.status === "pending" ? "Waiting for owner approval" : joinResult.status === "rejected" ? "Access request rejected" : joinResult.status === "expired" ? "Invitation expired" : "Join request status"}</strong>
                     <p>{joinResult.status === "joined" ? "The membership certificate and this computer's device identity are saved locally." : joinResult.status === "pending" ? "The owner must approve this request from the My computers screen on the controller computer." : joinResult.status === "rejected" ? "The owner declined this request. Ask for a new invitation if you still need access." : joinResult.status === "expired" ? "This request has expired. Ask the owner to create a fresh invitation." : "HomeCluster returned a status for this device."}</p>
                     {joinResult.cluster_id && <small className="join-result-id">Cluster: {joinResult.cluster_id}</small>}
+                    {joinResult.status === "joined" && (
+                      <div className="controller-check-area">
+                        <button className="button button--secondary device-action-button" disabled={checkingController} onClick={() => void checkControllerConnection()}>{checkingController ? "Checking controller…" : "Check controller connection"}</button>
+                        {controllerConnection && <small className="controller-connected">Controller reachable · {controllerConnection.endpoint}</small>}
+                        {controllerError && <small className="controller-disconnected">{controllerError}</small>}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -543,6 +618,7 @@ function App() {
                   <>
                     <div className="invite-meta">
                       <span>Endpoint</span><strong>{pairingInvite.endpoint}:{pairingInvite.port}</strong>
+                      <span>LAN addresses</span><strong>{pairingInvite.endpoints?.join(", ") || pairingInvite.endpoint}</strong>
                       <span>Expires</span><strong>{new Date(pairingInvite.expires_at_utc).toLocaleString()}</strong>
                     </div>
                     <textarea className="invite-json" readOnly rows={8} value={JSON.stringify(pairingInvite, null, 2)} aria-label="One-time pairing invitation JSON" />

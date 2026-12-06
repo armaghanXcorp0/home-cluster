@@ -48,6 +48,14 @@ Uninstall:
 
 This is a per-user logon task, not a Windows Service. That is intentional in this milestone: the agent runs as the same user whose token is stored in that user's AppData directory. A true Windows Service needs a separate service identity, protected machine-level credential provisioning, ACL hardening, and installer/uninstaller testing before it should be shipped.
 
+## Local network requirements
+
+- The Go agent uses TCP 38291 on 127.0.0.1 only for desktop-to-agent API calls.
+- The TLS enrollment and approved peer endpoint uses TCP 38292 on private LAN interfaces only.
+- mDNS/DNS-SD discovery uses UDP 5353 multicast on the local network.
+- If the host firewall blocks discovery, allow UDP 5353 multicast on the trusted private network.
+- If the host firewall blocks pairing, allow inbound TCP 38292 only from the trusted LAN/subnet. Do not expose either port to the public internet or configure router port-forwarding.
+
 ## Security notes
 
 - The agent runs as the current user, not root/Administrator.

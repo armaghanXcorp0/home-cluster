@@ -1,46 +1,47 @@
 # Phase 1 Implementation Status
 
-**Branch:** feat/phase-1-desktop-foundation
+**Branch:** feat/phase-1-desktop-foundation  
+**Milestone:** Local desktop cluster creation and multi-computer LAN enrollment.
 
-## Implemented source
-- [x] Tauri 2 desktop shell and React/TypeScript UI.
-- [x] Desktop app icons and Linux/Windows bundle configuration.
-- [x] Overview, create-cluster draft and join-cluster draft screens.
-- [x] Dashboard native command calls for local agent health and host inventory.
-- [x] Go host inventory CLI.
-- [x] Per-user 256-bit agent token.
-- [x] Loopback-only authenticated local API with health/inventory endpoints.
-- [x] Foreground agent server with graceful signal shutdown.
-- [x] mDNS discovery of untrusted candidate peers.
-- [x] One-time Ed25519 invitation/device-proof pairing primitives, expiry/replay rejection and signed membership certificate issuance.
-- [x] Linux systemd user-service unit and install/uninstall scripts.
-- [x] Windows per-user Task Scheduler startup install/uninstall scripts.
-- [x] CI workflows for Go tests/vet/build, frontend build and Linux/Windows native checks.
-- [x] Developer, service, bridge and implementation documentation.
+## Source implemented
+- [x] Tauri desktop shell, React UI, and app icons.
+- [x] Agent host inventory and authenticated loopback API.
+- [x] Local first-node cluster creation and persisted cluster authority key.
+- [x] mDNS/DNS-SD local network discovery and desktop candidate list.
+- [x] Private-LAN TLS enrollment listener on TCP 38292.
+- [x] Signed five-minute one-time invitations with all detected private interface IP addresses.
+- [x] TLS server certificate pinning to the invitation authority key and IP/DNS SAN validation.
+- [x] Joining-device Ed25519 identity and proof-of-possession.
+- [x] Pending owner approval, approve/reject, signed membership certificate issuance, and persistent membership state.
+- [x] Joining client retries the signed hostname and private IP endpoint list.
+- [x] Membership certificate and device key saved locally after owner approval.
+- [x] Controller connection health check using pinned TLS identity.
+- [x] Owner dashboard: issue invitations, view pending requests, approve/reject, list members and revoke members.
+- [x] Linux systemd user service and Windows per-user logon task installation scripts.
+- [x] GitHub Actions checks for Go tests/race/vet/build, frontend build, Linux Tauri build and Windows Rust compilation.
 
-## Verification
-- [x] Go node-agent tests/race detector/vet/build passed on GitHub Actions for commit 6431d0c.
-- [x] Frontend TypeScript/Vite build passed on GitHub Actions for commit 6431d0c.
-- [ ] Linux Tauri build — failed before icon assets were added; rerun after icon fix.
-- [ ] Windows native check — failed before icon assets were added; rerun after icon fix.
-- [ ] Windows installer / per-user task runtime needs a physical Windows test.
-- [ ] Pop!_OS native desktop runtime and local service need a physical-device test.
-- [ ] mDNS discovery across two physical LAN devices.
-- [ ] Complete pairing workflow and mutual TLS.
+## Automated verification
+- [ ] Latest CI must pass after the most recent LAN multi-interface and UI changes.
+- [ ] Check Go race detector, TLS/enrollment tests and `go vet`.
+- [ ] Verify Linux Tauri package on GitHub Actions.
+- [ ] Verify Windows native compile on GitHub Actions.
 
-The repository editing environment does not run on the user's physical Windows/Pop!_OS machines. Source commits must not be described as physical-device acceptance.
+## Physical acceptance still required
+- [ ] Install on two Pop!_OS/Linux computers connected to the same private LAN.
+- [ ] Install on two Windows computers and verify firewall/mDNS behavior.
+- [ ] Verify controller discovery over Wi-Fi and Ethernet.
+- [ ] Verify join via `.local` hostname and private IPv4/IPv6 fallback.
+- [ ] Approve on controller; confirm member joins; reboot both sides and verify reconnect.
+- [ ] Revoke member and confirm its next authenticated peer request is denied.
+- [ ] Confirm behavior with different subnets/VLANs and router client isolation.
+- [ ] Verify Windows per-user task and Linux systemd service lifecycle on actual hosts.
 
-## Still not complete for Phase 1
-- [ ] Persist cluster authority securely.
-- [ ] Expose pairing request/approval API with owner confirmation and revocation.
-- [ ] Complete mutual-TLS peer transport and trust bootstrap.
-- [ ] Discovery, invite and approval screens wired to the protocol.
-- [ ] Validate two-device pairing and reconnect/revoke on physical Windows/Linux machines.
-- [ ] Real RAM/GPU/disk/network/temperature collection.
+## Not yet implemented (beyond this LAN membership milestone)
+- [ ] Full peer-to-peer authenticated RPC for resource/compute/storage operations.
+- [ ] Persistent online/offline heartbeat registry and stale-device expiry.
+- [ ] Resource metrics (RAM, GPU, disks, temperatures, network throughput).
+- [ ] CPU/RAM limits and resource scheduling.
+- [ ] Shared storage protocol and file transfer.
+- [ ] Distributed workload execution.
 
-## Next milestones
-1. Rerun Windows/Linux native builds after adding app icons.
-2. Persist the cluster authority key and node identity using OS-protected storage.
-3. Implement request -> owner approval -> certificate issuance -> mutual TLS.
-4. Wire discovery and pairing UX to the protocol.
-5. Validate on the actual Linux laptops and Windows desktop.
+A successful source build is not a substitute for two physical devices on the same network. Do not mark the physical acceptance checklist complete until tested.
