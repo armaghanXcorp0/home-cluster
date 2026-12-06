@@ -5,59 +5,40 @@ A local-first desktop application for connecting and coordinating computers on a
 > Complex technology underneath. Simple decisions and controls on the screen.
 
 ## Project status
+Phase 1 foundation. The repository contains a Tauri 2 + React desktop shell, Go host inventory CLI, loopback-only token-authenticated local API, mDNS candidate discovery, and one-time invitation/device-proof pairing primitives with short-lived invitations and signed membership-certificate issuance. Pairing is not yet wired into a complete desktop workflow.
 
-HomeCluster is in early Phase 1 development. This branch contains the desktop application scaffold, the first setup-flow UI, and a Go host-inventory CLI foundation.
+Not implemented: native desktop-to-agent bridge, managed background service installation, persisted cluster authority, approval UI, complete mutual-TLS peer transport, resource enforcement, shared-folder transfers, distributed workloads, storage replication, and controller failover. No fake device metrics are displayed.
 
-Not implemented yet: background service installation, local IPC between the desktop and agent, LAN discovery, secure pairing, resource enforcement, shared-folder transfers, distributed workloads, storage replication, and controller failover. The UI intentionally does not display fabricated device metrics or claim that these capabilities are available.
-
-## Repository layout
-
+## Layout
 - apps/desktop — Tauri 2 + React + TypeScript desktop app.
-- services/node-agent — Go node-agent foundation and host inventory probe.
-- docs/PHASE-0-ARCHITECTURE.md — Architecture baseline and security boundaries.
-- docs/PHASE-1-IMPLEMENTATION.md — Current implementation status and next milestones.
-- docs/DEVELOPMENT-SETUP.md — Development prerequisites and commands.
+- services/node-agent — Go node agent.
+- docs/PHASE-0-ARCHITECTURE.md — Architecture baseline.
+- docs/PHASE-1-IMPLEMENTATION.md — Status and milestones.
+- docs/DEVELOPMENT-SETUP.md — Development prerequisites.
 
-## Development prerequisites
+## Development
+Prerequisites: Node.js 22.12+, Rust stable, Go 1.27.4, and Tauri platform prerequisites.
+From root:
+`npm install`
+`npm run dev:desktop`
+`npm run build:desktop`
 
-- Node.js 22.12+ (or 20.19+) and npm.
-- Rust stable toolchain.
-- Tauri platform prerequisites for the operating system.
-- Go 1.27.4 for the node-agent module.
+Agent:
+`cd services/node-agent`
+`go test ./...`
+`go run ./cmd/homecluster-agent inventory`
+`go run ./cmd/homecluster-agent serve`
+`go run ./cmd/homecluster-agent discover --seconds 5`
 
-Read the development setup guide before building.
+The local API binds only to 127.0.0.1:38291 and requires the generated per-user token. It is not the LAN peer transport.
 
-## Desktop app
-
-From the repository root, run:
-
-    npm install
-    npm run dev:desktop
-
-Build the native desktop application:
-
-    npm run build:desktop
-
-## Go node-agent foundation
-
-From the repository root, run:
-
-    cd services/node-agent
-    go test ./...
-    go run ./cmd/homecluster-agent inventory
-
-The inventory command currently reports only real host facts collected by the Go runtime and operating system: hostname, OS, architecture, logical processor count, and collection time. It does not yet report RAM, GPU, disk, network, temperature, or cluster membership.
-
-## Security and product boundaries
-
-- LAN discovery will never automatically trust a computer.
-- Cluster membership requires explicit secure pairing and approval.
-- No unrestricted remote shell is part of the product design.
+## Boundaries
+- Discovery never grants trust or cluster access.
+- Membership requires explicit approval and secure pairing.
+- No unrestricted remote shell.
 - Only explicitly selected folders may be shared.
-- No disk is formatted or repartitioned automatically.
-- CPU, RAM, and GPU capacity remains per-device; they are not transparently pooled.
-- A feature is not complete until it builds and passes the relevant tests on physical Windows/Linux devices.
+- No automatic disk formatting or repartitioning.
+- CPU, RAM and GPU remain per-device; they are not transparently pooled.
+- Mark a feature complete only after builds and physical Windows/Linux acceptance tests pass.
 
-## Branching
-
-The architecture baseline is on docs/phase-0-architecture. Phase 1 foundation work is on feat/phase-1-desktop-foundation. Keep main clean until a reviewed milestone is ready.
+Keep main clean; current development branch: feat/phase-1-desktop-foundation.

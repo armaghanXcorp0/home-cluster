@@ -1,60 +1,44 @@
 # Phase 1 Implementation Status
 
-**Working branch:** feat/phase-1-desktop-foundation  
-**Milestone:** Desktop and node-agent foundation  
-**Status:** Source scaffold added; local OS builds and physical-device tests are still required.
+**Branch:** feat/phase-1-desktop-foundation  
+**Milestone:** Desktop, agent, local API and discovery/pairing foundations.
 
-## Scope of this milestone
+## Implemented source
+- [x] Tauri 2 desktop shell and React/TypeScript UI.
+- [x] Overview, create-cluster draft and join-cluster draft screens.
+- [x] Honest disconnected states; no simulated metrics.
+- [x] Go host inventory CLI.
+- [x] Persistent per-user 256-bit agent token with restrictive file permissions.
+- [x] Loopback-only local API with token authentication, Origin rejection, method restrictions, health and inventory endpoints.
+- [x] Foreground agent server with signal-based graceful shutdown.
+- [x] mDNS discovery of untrusted candidate peers.
+- [x] One-time invitation, Ed25519 device proof, expiry/replay rejection and signed membership certificate primitives.
+- [x] Developer setup and implementation docs.
 
-- Tauri 2 desktop application structure.
-- React + TypeScript UI shell.
-- First-run create/join entry screens.
-- Honest not-connected states; no simulated device metrics.
-- Go node-agent module with a minimal host inventory CLI.
-- Unit test for the Go inventory collector.
-- Development and build instructions.
+## Verification not yet performed
+- [ ] Go 1.27.4 tests and race detector.
+- [ ] Linux desktop build and runtime on Pop!_OS.
+- [ ] Windows desktop build and installer.
+- [ ] mDNS discovery across two physical LAN devices.
+- [ ] Local API authentication from native desktop runtime.
+- [ ] Permission behavior for token storage on Windows and Linux.
 
-## Source added
+The current environment used for repository editing has Go 1.23.2 and no Rust/Cargo; Go 1.27.4 and native Tauri builds could not be executed here. Source commits must not be described as passing builds.
 
-- [x] Root workspace and development scripts.
-- [x] Tauri configuration, Rust entrypoint, and minimal main-window capability.
-- [x] React overview and create/join setup-flow screens.
-- [x] Go inventory CLI for hostname, OS, architecture, logical CPU count, and collection time.
-- [x] Go inventory unit-test source.
-- [x] Development setup notes.
-- [x] Phase 0 architecture markdown formatting cleanup.
-
-## Verification still required
-
-The GitHub integration can write and read repository files, but it cannot run commands on the developer's Pop!_OS or Windows machines. Therefore these results are **not yet verified**:
-
-- [ ] npm install resolves and installs the workspace packages.
-- [ ] npm run web:build passes TypeScript and Vite production build.
-- [ ] npm run dev:desktop opens the Tauri app on Pop!_OS.
-- [ ] Native Linux package is created on the target Pop!_OS release.
-- [ ] Windows Tauri build and installer are verified on a Windows machine.
-- [ ] go test ./... passes with Go 1.27.4.
-- [ ] go run ./cmd/homecluster-agent inventory reports the real host facts shown in the README.
-
-## Not implemented in this milestone
-
-- [ ] Agent background mode and OS service installers.
-- [ ] Desktop-to-agent authenticated local IPC.
-- [ ] LAN discovery.
-- [ ] Device identity, pairing, mutual TLS, approval, and revocation.
+## Remaining Phase 1 work
+- [ ] Native Tauri bridge to local agent API and token access.
+- [ ] Agent process lifecycle managed by desktop app.
+- [ ] OS service installers and autostart controls.
+- [ ] Persist cluster authority securely.
+- [ ] Expose pairing API with owner approval and revocation.
+- [ ] Complete mutual-TLS peer transport.
+- [ ] Discovery UI and physical LAN validation.
 - [ ] Real RAM/GPU/disk/network/temperature inventory.
-- [ ] CPU/RAM enforcement.
-- [ ] Storage sharing and transfer.
-- [ ] Workload scheduling or execution.
-- [ ] Storage replication or controller failover.
 
-## Next implementation milestones
-
-1. Run desktop and Go build/test commands on the owner's Pop!_OS machine.
-2. Fix all actual compile/runtime failures before adding networking.
-3. Add local agent process lifecycle with a narrow, authenticated IPC contract.
-4. Add OS-specific service installers and lifecycle handling.
-5. Add LAN discovery as candidate-only discovery.
-6. Implement secure pairing and mutual authentication before enabling any cluster operation.
-
-A source scaffold is not a working cluster. Mark each feature complete only after build, integration, and relevant physical-machine acceptance checks pass.
+## Next order
+1. Implement the native Tauri bridge and managed process lifecycle.
+2. Add service install/uninstall and start/stop controls.
+3. Persist cluster authority using OS-protected storage.
+4. Finish pairing API, approval UX, revocation and TLS.
+5. Validate discovery/pairing on multiple physical Windows/Linux devices.
+6. Only then begin resource scheduling and shared storage.
