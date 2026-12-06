@@ -117,31 +117,37 @@ func (a *Authority) ServerCertificate(hostnames []string) (tls.Certificate, erro
 // VerifyServerCertificate pins the TLS leaf certificate to the public key
 // carried by a separately verified, signed HomeCluster invitation.
 func VerifyServerCertificate(rawCerts [][]byte, authorityPublic ed25519.PublicKey, serverName string, now time.Time) error {
-	if len(rawCerts) == 0 || len(authorityPublic) != ed25519.PublicKeySize {
-		return errors.New("server certificate or trusted authority key is missing")
+	if len(rawCerts) < 2 || len(authorityPublic) != ed25519.PublicKeySize {
+		return errors.New("server certificate chain or trusted authority key is missing")
 	}
 	leaf, err := x509.ParseCertificate(rawCerts[0])
-	if err != nil { return fmt.Errorf("parse enrollment server certificate: %w", err) }
-	parent := &x509.Certificate{
-		PublicKey: authorityPublic,
-		IsCA: true,
-		BasicConstraintsValid: true,
-		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	if err != nil {
+		return fmt.Errorf("parse enrollment server certificate: %w", err)
 	}
-	if err := leaf.CheckSignatureFrom(parent); err != nil {
-		return errors.New("enrollment server certificate is not signed by the invitation authority")
+	root, err := x509.ParseCertificate(rawCerts[1])
+	if err != nil {
+		return fmt.Errorf("parse cluster authority certificate: %w", err)
 	}
-	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
-		return errors.New("enrollment server certificate is outside its validity period")
+	rootPublic, ok := root.PublicKey.(ed25519.PublicKey)
+	if !ok || !rootPublic.Equal(authorityPublic) {
+		return errors.New("enrollment authority certificate does not match the trusted invitation key")
 	}
-	if err := leaf.VerifyHostname(serverName); err != nil {
-		return fmt.Errorf("enrollment server name does not match invitation: %w", err)
+	if !root.IsCA || !root.BasicConstraintsValid {
+		return errors.New("enrollment authority certificate is not a valid CA")
 	}
-	serverAuth := false
-	for _, usage := range leaf.ExtKeyUsage {
-		if usage == x509.ExtKeyUsageServerAuth { serverAuth = true; break }
+	if err := root.CheckSignatureFrom(root); err != nil {
+		return errors.New("enrollment authority certificate is not self-signed")
 	}
-	if !serverAuth { return errors.New("certificate is not valid for TLS server authentication") }
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots: roots,
+		DNSName: serverName,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		CurrentTime: now,
+	}); err != nil {
+		return fmt.Errorf("enrollment server certificate verification failed: %w", err)
+	}
 	return nil
 }
 
@@ -156,7 +162,7 @@ func (a *Authority) VerifyMemberCertificate(raw []byte, now time.Time) (string, 
 		BasicConstraintsValid: true,
 		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 	}
-	if err := cert.CheckSignatureFrom(parent); err != nil { return "", errors.New("member certificate is not signed by this cluster authority") }
+	if err := x509.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature, a.public); err != nil { return "", errors.New("member certificate is not signed by this cluster authority") }
 	if now.Before(cert.NotBefore) || now.After(cert.NotAfter) { return "", errors.New("member certificate has expired or is not yet valid") }
 	deviceID := cert.Subject.CommonName
 	if deviceID == "" || !a.IsDeviceActive(deviceID) { return "", errors.New("device membership is not active") }
