@@ -336,7 +336,8 @@ func LoadMembershipStatus() (JoinStatus, error) {
 	if err != nil { return JoinStatus{}, errors.New("saved membership certificate is invalid") }
 	root, err := x509.ParseCertificate(member.AuthorityDER)
 	if err != nil { return JoinStatus{}, errors.New("saved cluster authority certificate is invalid") }
-	if !ed25519.Verify(ed25519.PublicKey(root.PublicKey.(ed25519.PublicKey)), cert.RawTBSCertificate, cert.Signature) {
+	rootPublic, ok := root.PublicKey.(ed25519.PublicKey)
+	if !ok || !ed25519.Verify(rootPublic, cert.RawTBSCertificate, cert.Signature) {
 		return JoinStatus{}, errors.New("saved membership certificate signature is invalid")
 	}
 	devicePublic := ed25519.PrivateKey(member.PrivateKey).Public().(ed25519.PublicKey)
