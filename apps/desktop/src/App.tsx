@@ -586,6 +586,8 @@ function App() {
                 <button className="button button--secondary" onClick={goHome} disabled={joining || checkingJoin}>Cancel</button>
                 {joinResult?.status === "pending" ? (
                   <button className="button button--primary" disabled={checkingJoin} onClick={() => void refreshJoinStatus()}>{checkingJoin ? "Checking…" : "Check approval status"} <span className="button-arrow">↻</span></button>
+                ) : joinResult?.status === "rejected" || joinResult?.status === "expired" ? (
+                  <button className="button button--primary" onClick={() => { setJoinResult(null); setInviteCode(""); setJoinTrusted(false); setJoinError(""); }}>Use another invitation <span className="button-arrow">→</span></button>
                 ) : (
                   <button className="button button--primary" disabled={!joinTrusted || !inviteCode.trim() || joinName.trim().length === 0 || joining || joinResult?.status === "joined"} onClick={() => void submitJoin()}>{joining ? "Connecting…" : joinResult?.status === "joined" ? "Already connected" : "Request to join"} <span className="button-arrow">→</span></button>
                 )}

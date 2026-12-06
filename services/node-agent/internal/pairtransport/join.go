@@ -277,6 +277,7 @@ func CheckJoin(ctx context.Context) (JoinStatus, error) {
 		if result.Membership == nil { return JoinStatus{}, errors.New("controller approval response did not include a membership certificate") }
 		if err := persistMembership(configDir, state, *result.Membership); err != nil { return JoinStatus{}, err }
 		status.Membership = result.Membership
+		status.Status = "joined"
 		_ = os.Remove(pendingPath)
 		return status, nil
 	case "rejected", "expired":

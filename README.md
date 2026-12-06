@@ -14,6 +14,7 @@ Not implemented: native desktop-to-agent bridge, managed background service inst
 - services/node-agent — Go node agent.
 - docs/PHASE-0-ARCHITECTURE.md — Architecture baseline.
 - docs/PHASE-1-IMPLEMENTATION.md — Status and milestones.
+- docs/LAN-PAIRING-QUICKSTART.md — Step-by-step LAN discovery, invitation, approval and reconnect.
 - docs/DEVELOPMENT-SETUP.md — Development prerequisites.
 
 ## Development
