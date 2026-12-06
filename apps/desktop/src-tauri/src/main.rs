@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use reqwest::blocking::Client;
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -166,13 +168,90 @@ fn create_cluster(name: String) -> Result<ClusterState, String> {
     })
 }
 
+
+fn validate_path_component(value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > 96
+        || !value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err("Invalid local pairing identifier.".to_string());
+    }
+    Ok(())
+}
+
+fn pairing_request(method: Method, path: &str) -> Result<Value, String> {
+    if !path.starts_with("/v1/pairing/") || path.contains("..") {
+        return Err("Invalid local pairing request path.".to_string());
+    }
+    let (client, token) = agent_client()?;
+    let response = client
+        .request(method, format!("{AGENT_BASE_URL}{path}"))
+        .bearer_auth(token)
+        .send()
+        .map_err(|_| "HomeCluster agent is not responding. Start the agent and try again.".to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.text().unwrap_or_default();
+        let detail = detail.trim();
+        return Err(if detail.is_empty() {
+            format!("The local agent rejected the pairing request ({status}).")
+        } else {
+            detail.to_string()
+        });
+    }
+    if status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(Value::Null);
+    }
+    response.json::<Value>()
+        .map_err(|_| "The local agent returned an invalid pairing response.".to_string())
+}
+
+#[tauri::command]
+fn create_pairing_invitation() -> Result<Value, String> {
+    pairing_request(Method::POST, "/v1/pairing/invitations")
+}
+
+#[tauri::command]
+fn list_pairing_pending() -> Result<Value, String> {
+    pairing_request(Method::GET, "/v1/pairing/pending")
+}
+
+#[tauri::command]
+fn list_pairing_devices() -> Result<Value, String> {
+    pairing_request(Method::GET, "/v1/pairing/devices")
+}
+
+#[tauri::command]
+fn approve_pairing_request(request_id: String) -> Result<Value, String> {
+    validate_path_component(&request_id)?;
+    pairing_request(Method::POST, &format!("/v1/pairing/pending/{request_id}/approve"))
+}
+
+#[tauri::command]
+fn reject_pairing_request(request_id: String) -> Result<Value, String> {
+    validate_path_component(&request_id)?;
+    pairing_request(Method::POST, &format!("/v1/pairing/pending/{request_id}/reject"))
+}
+
+#[tauri::command]
+fn revoke_pairing_device(device_id: String) -> Result<Value, String> {
+    validate_path_component(&device_id)?;
+    pairing_request(Method::POST, &format!("/v1/pairing/devices/{device_id}/revoke"))
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             agent_health,
             agent_inventory,
             get_cluster,
-            create_cluster
+            create_cluster,
+            create_pairing_invitation,
+            list_pairing_pending,
+            list_pairing_devices,
+            approve_pairing_request,
+            reject_pairing_request,
+            revoke_pairing_device
         ])
         .run(tauri::generate_context!())
         .expect("failed to run HomeCluster desktop application");
