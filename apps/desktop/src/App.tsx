@@ -5,6 +5,7 @@ type Screen = "overview" | "create" | "join" | "devices";
 type PairingInvitation = { id: string; cluster_id: string; token: string; created_at_utc: string; expires_at_utc: string; authority_public_key: string; signature: string; endpoint: string; port: number };
 type PendingDevice = { request_id: string; device_id: string; device_name: string; requested_at_utc: string; expires_at_utc: string };
 type MemberDevice = { device_id: string; status: string };
+type JoinResult = { status: string; request_id?: string; cluster_id?: string; device_id?: string; device_name?: string };
 type AgentHealth = { status: string; protocol: string; agent_version: string; server_time_utc: string };
 type HostInventory = { hostname: string; operating_system: string; architecture: string; logical_processors: number; collected_at_utc: string };
 type ClusterMetadata = { id: string; name: string; controller_id: string; created_at_utc: string };
@@ -43,6 +44,12 @@ function App() {
   const [pairingError, setPairingError] = useState("");
   const [pairingBusy, setPairingBusy] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
+  const [joinName, setJoinName] = useState("This computer");
+  const [joinTrusted, setJoinTrusted] = useState(false);
+  const [joinResult, setJoinResult] = useState<JoinResult | null>(null);
+  const [joinError, setJoinError] = useState("");
+  const [joining, setJoining] = useState(false);
+  const [checkingJoin, setCheckingJoin] = useState(false);
 
   const checkAgent = async () => {
     setAgentState("checking");
@@ -147,7 +154,40 @@ function App() {
 
   const openJoin = () => {
     setInviteCode("");
+    setJoinName("This computer");
+    setJoinTrusted(false);
+    setJoinResult(null);
+    setJoinError("");
     setScreen("join");
+  };
+
+  const submitJoin = async () => {
+    setJoining(true);
+    setJoinError("");
+    try {
+      const result = await invoke<JoinResult>("join_cluster", {
+        invitationJson: inviteCode.trim(),
+        deviceName: joinName.trim()
+      });
+      setJoinResult(result);
+    } catch (error) {
+      setJoinError(typeof error === "string" ? error : "Could not send the join request. Check the invitation and make sure both computers are on the same network.");
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  const refreshJoinStatus = async () => {
+    setCheckingJoin(true);
+    setJoinError("");
+    try {
+      const result = await invoke<JoinResult>("get_join_status");
+      setJoinResult(result);
+    } catch (error) {
+      setJoinError(typeof error === "string" ? error : "Could not check the owner's approval status.");
+    } finally {
+      setCheckingJoin(false);
+    }
   };
 
   const goHome = () => setScreen("overview");
@@ -414,35 +454,68 @@ function App() {
             <div className="flow-header">
               <div className="eyebrow">JOIN AN EXISTING CLUSTER</div>
               <h1>Connect to your network.</h1>
-              <p>Use an invitation from the computer managing the cluster. You will review and approve the connection on both computers.</p>
+              <p>Paste the one-time invitation shared by the cluster owner. This computer will request access, and the owner must approve it before membership is issued.</p>
             </div>
-            <div className="flow-card">
-              <div className="flow-progress"><span className="flow-progress-active" /><span /><span /><span /></div>
+            <div className="flow-card join-flow-card">
+              <div className="flow-progress"><span className="flow-progress-active" /><span className={joinResult ? "flow-progress-active" : ""} /><span /><span /></div>
               <div className="flow-card-heading">
                 <span className="flow-step-label">DEVICE INVITATION</span>
-                <h2>Enter your invitation code</h2>
-                <p>Ask the cluster owner to create a one-time invitation for this computer.</p>
+                <h2>Enter your invitation details</h2>
+                <p>Use the complete JSON invitation copied from the cluster owner's HomeCluster screen.</p>
               </div>
-              <label className="field-label" htmlFor="invite-code">Invitation code</label>
-              <input
+              <label className="field-label" htmlFor="invite-code">Invitation JSON</label>
+              <textarea
                 id="invite-code"
-                className="text-field invite-field"
+                className="text-field join-invite-field"
+                rows={7}
                 value={inviteCode}
-                onChange={(event) => setInviteCode(event.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 32))}
-                maxLength={32}
-                placeholder="ENTER-CODE-HERE"
-                autoComplete="off"
+                onChange={(event) => { setInviteCode(event.target.value); setJoinResult(null); setJoinError(""); }}
+                maxLength={16384}
+                placeholder={'Paste the complete invitation JSON here\n{ "id": "...", "cluster_id": "...", ... }'}
                 spellCheck={false}
+                disabled={joining || joinResult?.status === "pending" || joinResult?.status === "joined"}
               />
-              <div className="field-hint">Invitation codes are intended to expire and can only be used once.</div>
-              <div className="integration-notice">
-                <StatusDot tone="warning" />
-                <div><strong>Secure pairing is not connected yet</strong><p>This screen is ready for the pairing flow, but it will not send or accept an invitation until device identity and mutual approval are implemented.</p></div>
-              </div>
+              <div className="field-hint">Invitation contains a short-lived secret and is valid for one use only.</div>
+
+              <label className="field-label join-name-label" htmlFor="join-device-name">Name for this computer</label>
+              <input
+                id="join-device-name"
+                className="text-field"
+                value={joinName}
+                onChange={(event) => setJoinName(event.target.value)}
+                maxLength={96}
+                placeholder="For example, Office Desktop"
+                autoComplete="off"
+                disabled={joining || joinResult?.status === "pending" || joinResult?.status === "joined"}
+              />
+
+              <label className="join-trust-row">
+                <input type="checkbox" checked={joinTrusted} onChange={(event) => setJoinTrusted(event.target.checked)} disabled={joining || joinResult?.status === "pending" || joinResult?.status === "joined"} />
+                <span>I received this invitation directly from the cluster owner and trust the cluster I am joining.</span>
+              </label>
+
+              {joinError && <p className="agent-error join-error" role="alert">{joinError}</p>}
+
+              {joinResult && (
+                <div className={joinResult.status === "joined" ? "integration-notice integration-notice--ready" : joinResult.status === "pending" ? "integration-notice" : "integration-notice integration-notice--warning"}>
+                  <StatusDot tone={joinResult.status === "joined" ? "success" : "warning"} />
+                  <div>
+                    <strong>{joinResult.status === "joined" ? "Computer successfully joined" : joinResult.status === "pending" ? "Waiting for owner approval" : joinResult.status === "rejected" ? "Access request rejected" : joinResult.status === "expired" ? "Invitation expired" : "Join request status"}</strong>
+                    <p>{joinResult.status === "joined" ? "The membership certificate and this computer's device identity are saved locally." : joinResult.status === "pending" ? "The owner must approve this request from the My computers screen on the controller computer." : joinResult.status === "rejected" ? "The owner declined this request. Ask for a new invitation if you still need access." : joinResult.status === "expired" ? "This request has expired. Ask the owner to create a fresh invitation." : "HomeCluster returned a status for this device."}</p>
+                    {joinResult.cluster_id && <small className="join-result-id">Cluster: {joinResult.cluster_id}</small>}
+                  </div>
+                </div>
+              )}
+
               <div className="flow-actions">
-                <button className="button button--secondary" onClick={goHome}>Cancel</button>
-                <button className="button button--disabled" disabled title="Secure pairing is not implemented yet">Connect computer <span>Not available yet</span></button>
+                <button className="button button--secondary" onClick={goHome} disabled={joining || checkingJoin}>Cancel</button>
+                {joinResult?.status === "pending" ? (
+                  <button className="button button--primary" disabled={checkingJoin} onClick={() => void refreshJoinStatus()}>{checkingJoin ? "Checking…" : "Check approval status"} <span className="button-arrow">↻</span></button>
+                ) : (
+                  <button className="button button--primary" disabled={!joinTrusted || !inviteCode.trim() || joinName.trim().length === 0 || joining || joinResult?.status === "joined"} onClick={() => void submitJoin()}>{joining ? "Connecting…" : joinResult?.status === "joined" ? "Already connected" : "Request to join"} <span className="button-arrow">→</span></button>
+                )}
               </div>
+              <p className="join-security-footnote"><span className="info-icon">i</span> HomeCluster checks the invitation signature and pins the LAN TLS connection to the invitation's cluster authority key. Do not accept invitations from unknown sources.</p>
             </div>
           </div>
         )}
