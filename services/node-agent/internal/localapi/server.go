@@ -177,9 +177,9 @@ func (s *Server) PairingAuthority() (*pairing.Authority, error) {
 	return s.pairing, nil
 }
 
-// handlePairing is an owner-only loopback API. It must never be exposed directly
-// on a LAN interface; joining devices require the separate authenticated
-// enrollment transport that is still being implemented.
+// handlePairing is an owner-only loopback API. Remote join requests use the
+// separate TLS enrollment listener in internal/pairtransport; never expose this
+// local owner API on a LAN interface.
 func (s *Server) handlePairing(w http.ResponseWriter, r *http.Request) {
 	authority, err := s.PairingAuthority()
 	if err != nil { http.Error(w, err.Error(), http.StatusConflict); return }
