@@ -239,6 +239,60 @@ fn revoke_pairing_device(device_id: String) -> Result<Value, String> {
     pairing_request(Method::POST, &format!("/v1/pairing/devices/{device_id}/revoke"))
 }
 
+
+#[derive(Debug, Serialize)]
+struct JoinRequest<'a> {
+    invitation_json: &'a str,
+    device_name: &'a str,
+}
+
+fn join_api_request(method: Method, path: &str, body: Option<&JoinRequest<'_>>) -> Result<Value, String> {
+    if path != "/v1/join" && path != "/v1/join/status" {
+        return Err("Invalid local join request path.".to_string());
+    }
+    let (client, token) = agent_client()?;
+    let mut request = client
+        .request(method, format!("{AGENT_BASE_URL}{path}"))
+        .bearer_auth(token);
+    if let Some(payload) = body {
+        request = request.json(payload);
+    }
+    let response = request
+        .send()
+        .map_err(|_| "HomeCluster agent is not responding. Start the agent and try again.".to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.text().unwrap_or_default();
+        return Err(if detail.trim().is_empty() {
+            format!("The local agent rejected the join request ({status}).")
+        } else {
+            detail.trim().to_string()
+        });
+    }
+    response.json::<Value>()
+        .map_err(|_| "The local agent returned an invalid join response.".to_string())
+}
+
+#[tauri::command]
+fn join_cluster(invitation_json: String, device_name: String) -> Result<Value, String> {
+    if invitation_json.trim().is_empty() || invitation_json.len() > 16 * 1024 {
+        return Err("Paste a valid HomeCluster invitation first.".to_string());
+    }
+    if device_name.trim().is_empty() || device_name.len() > 96 {
+        return Err("Computer name must contain between 1 and 96 characters.".to_string());
+    }
+    join_api_request(
+        Method::POST,
+        "/v1/join",
+        Some(&JoinRequest { invitation_json: invitation_json.trim(), device_name: device_name.trim() }),
+    )
+}
+
+#[tauri::command]
+fn get_join_status() -> Result<Value, String> {
+    join_api_request(Method::GET, "/v1/join/status", None)
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -251,7 +305,9 @@ fn main() {
             list_pairing_devices,
             approve_pairing_request,
             reject_pairing_request,
-            revoke_pairing_device
+            revoke_pairing_device,
+            join_cluster,
+            get_join_status
         ])
         .run(tauri::generate_context!())
         .expect("failed to run HomeCluster desktop application");
