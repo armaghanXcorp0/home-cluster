@@ -134,3 +134,41 @@ func TestPersistedAuthorityRetainsPendingInvitationsAndMembership(t *testing.T) 
 	if lastLoad.IsDeviceActive("persisted-device") { t.Fatal("revocation was not restored") }
 }
 
+
+func TestEnrollmentServerCertificateIsPinnedToClusterAuthority(t *testing.T) {
+	authority, err := NewAuthority("tls-cluster")
+	if err != nil { t.Fatal(err) }
+
+	certificate, err := authority.ServerCertificate([]string{"host-one", "host-one.local"})
+	if err != nil { t.Fatalf("ServerCertificate() error = %v", err) }
+	rawCerts := certificate.Certificate
+	if err := VerifyServerCertificate(rawCerts, authority.PublicKey(), "host-one.local", time.Now()); err != nil {
+		t.Fatalf("VerifyServerCertificate() error = %v", err)
+	}
+	if err := VerifyServerCertificate(rawCerts, authority.PublicKey(), "attacker.local", time.Now()); err == nil {
+		t.Fatal("certificate must not authenticate for a different hostname")
+	}
+
+	other, err := NewAuthority("other-cluster")
+	if err != nil { t.Fatal(err) }
+	if err := VerifyServerCertificate(rawCerts, other.PublicKey(), "host-one.local", time.Now()); err == nil {
+		t.Fatal("certificate signed by another cluster authority must be rejected")
+	}
+}
+
+func TestInvitationCarriesSignedEnrollmentEndpoint(t *testing.T) {
+	authority, err := NewAuthority("endpoint-cluster")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitationAt("host-one.local", 38292)
+	if err != nil { t.Fatal(err) }
+	if invitation.Endpoint != "host-one.local" || invitation.Port != 38292 {
+		t.Fatalf("unexpected invitation endpoint: %+v", invitation)
+	}
+	if err := VerifyInvitation(invitation, authority.PublicKey(), time.Now()); err != nil {
+		t.Fatalf("signed endpoint should verify: %v", err)
+	}
+	invitation.Endpoint = "attacker.local"
+	if err := VerifyInvitation(invitation, authority.PublicKey(), time.Now()); err == nil {
+		t.Fatal("modified invitation endpoint must invalidate signature")
+	}
+}
