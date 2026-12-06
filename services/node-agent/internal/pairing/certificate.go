@@ -146,6 +146,8 @@ func VerifyServerCertificate(rawCerts [][]byte, authorityPublic ed25519.PublicKe
 	return nil
 }
 
+func (a *Authority) ClusterID() string { return a.clusterID }
+
 func (a *Authority) VerifyMemberCertificate(raw []byte, now time.Time) (string, error) {
 	cert, err := x509.ParseCertificate(raw)
 	if err != nil { return "", fmt.Errorf("parse member certificate: %w", err) }

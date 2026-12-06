@@ -173,9 +173,9 @@ func VerifyInvitation(invitation Invitation, expectedAuthority ed25519.PublicKey
 	if invitation.ID == "" || invitation.ClusterID == "" || len(invitation.Token) < 32 {
 		return errors.New("invitation is incomplete")
 	}
-	if _, err := base64.RawURLEncoding.DecodeString(invitation.Token); err != nil {
-		return errors.New("invitation token is malformed")
-	}
+	tokenBytes, err := base64.RawURLEncoding.DecodeString(invitation.Token)
+	if err != nil || len(tokenBytes) != 32 { return errors.New("invitation token is malformed") }
+	if invitation.Endpoint != "" && (strings.ContainsAny(invitation.Endpoint, "/\\\\ ") || invitation.Port < 1 || invitation.Port > 65535) { return errors.New("invitation endpoint is invalid") }
 	if !now.Before(invitation.ExpiresAtUTC) || invitation.CreatedAtUTC.After(now.Add(time.Minute)) {
 		return errors.New("invitation has expired or has an invalid creation time")
 	}

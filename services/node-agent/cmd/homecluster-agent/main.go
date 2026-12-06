@@ -2,7 +2,8 @@ package main
 import("context";"encoding/json";"errors";"flag";"fmt";"os";"os/signal";"syscall";"time"
 "github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/discovery"
 "github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
-"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/localapi")
+"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/localapi"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairtransport")
 const version="0.1.0-dev"
 func main(){if len(os.Args)<2{usage();os.Exit(2)};var err error
 switch os.Args[1]{case "version","--version":fmt.Printf("HomeCluster Node Agent %s\n",version)

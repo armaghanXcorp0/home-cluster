@@ -164,7 +164,7 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
 }
 
 
-func (s *Server) loadPairingAuthority() (*pairing.Authority, error) {
+func (s *Server) PairingAuthority() (*pairing.Authority, error) {
 	cluster, err := s.clusterStore.Load()
 	if err != nil { return nil, errors.New("create a cluster on this computer before configuring device pairing") }
 	s.pairingMu.Lock()
@@ -181,7 +181,7 @@ func (s *Server) loadPairingAuthority() (*pairing.Authority, error) {
 // on a LAN interface; joining devices require the separate authenticated
 // enrollment transport that is still being implemented.
 func (s *Server) handlePairing(w http.ResponseWriter, r *http.Request) {
-	authority, err := s.loadPairingAuthority()
+	authority, err := s.PairingAuthority()
 	if err != nil { http.Error(w, err.Error(), http.StatusConflict); return }
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if len(parts) < 3 || parts[0] != "v1" || parts[1] != "pairing" {
@@ -190,7 +190,11 @@ func (s *Server) handlePairing(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(parts) == 3 && parts[2] == "invitations" && r.Method == http.MethodPost {
-		invitation, err := authority.CreateInvitation()
+		hostname, hostErr := os.Hostname()
+		if hostErr != nil { http.Error(w, "could not resolve this computer name", http.StatusInternalServerError); return }
+		hostname = strings.TrimSuffix(strings.TrimSpace(hostname), ".")
+		if !strings.HasSuffix(strings.ToLower(hostname), ".local") { hostname += ".local" }
+		invitation, err := authority.CreateInvitationAt(hostname, 38292)
 		if err != nil { http.Error(w, "could not create a pairing invitation", http.StatusInternalServerError); return }
 		writeJSON(w, invitation)
 		return
