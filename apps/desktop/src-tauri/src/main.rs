@@ -83,6 +83,10 @@ fn config_directory() -> Result<PathBuf, String> {
 }
 
 fn agent_client() -> Result<(Client, String), String> {
+    agent_client_with_timeout(Duration::from_secs(3))
+}
+
+fn agent_client_with_timeout(timeout: Duration) -> Result<(Client, String), String> {
     let token_path = config_directory()?.join("agent.token");
     let token = fs::read_to_string(&token_path)
         .map_err(|_| "Agent token not found. Start the HomeCluster agent first.".to_string())?
@@ -92,7 +96,7 @@ fn agent_client() -> Result<(Client, String), String> {
         return Err("Agent token file is invalid.".to_string());
     }
     let client = Client::builder()
-        .timeout(Duration::from_secs(3))
+        .timeout(timeout)
         .no_proxy()
         .build()
         .map_err(|_| "Could not initialize the local agent connection.".to_string())?;
@@ -250,7 +254,7 @@ fn join_api_request(method: Method, path: &str, body: Option<&JoinRequest<'_>>) 
     if path != "/v1/join" && path != "/v1/join/status" {
         return Err("Invalid local join request path.".to_string());
     }
-    let (client, token) = agent_client()?;
+    let (client, token) = agent_client_with_timeout(Duration::from_secs(15))?;
     let mut request = client
         .request(method, format!("{AGENT_BASE_URL}{path}"))
         .bearer_auth(token);
