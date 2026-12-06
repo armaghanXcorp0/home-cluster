@@ -197,7 +197,9 @@ func (s *Server) handlePairing(w http.ResponseWriter, r *http.Request) {
 		if hostErr != nil { http.Error(w, "could not resolve this computer name", http.StatusInternalServerError); return }
 		hostname = strings.TrimSuffix(strings.TrimSpace(hostname), ".")
 		if !strings.HasSuffix(strings.ToLower(hostname), ".local") { hostname += ".local" }
-		invitation, err := authority.CreateInvitationAt(hostname, 38292)
+		addresses, addressErr := pairtransport.PrivateLANAddresses()
+		if addressErr != nil { http.Error(w, "no private LAN address is available", http.StatusServiceUnavailable); return }
+		invitation, err := authority.CreateInvitationWithEndpoints(hostname, addresses, 38292)
 		if err != nil { http.Error(w, "could not create a pairing invitation", http.StatusInternalServerError); return }
 		writeJSON(w, invitation)
 		return

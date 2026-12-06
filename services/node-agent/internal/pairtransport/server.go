@@ -121,6 +121,32 @@ func (s *Server) Serve(ctx context.Context) error {
 	return nil
 }
 
+func PrivateLANAddresses() ([]string, error) {
+	interfaces, err := net.Interfaces()
+	if err != nil { return nil, fmt.Errorf("list network interfaces: %w", err) }
+	seen := make(map[string]bool)
+	addresses := make([]string, 0)
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 { continue }
+		ifaceAddresses, err := iface.Addrs()
+		if err != nil { continue }
+		for _, address := range ifaceAddresses {
+			ip, _, err := net.ParseCIDR(address.String())
+			if err != nil || ip == nil || !ip.IsPrivate() || ip.IsLinkLocalUnicast() { continue }
+			value := ip.String()
+			if !seen[value] { seen[value] = true; addresses = append(addresses, value) }
+		}
+	}
+	sort.Slice(addresses, func(i, j int) bool {
+		a, b := net.ParseIP(addresses[i]), net.ParseIP(addresses[j])
+		if a.To4() != nil && b.To4() == nil { return true }
+		if a.To4() == nil && b.To4() != nil { return false }
+		return addresses[i] < addresses[j]
+	})
+	if len(addresses) == 0 { return nil, errors.New("no private LAN address is available") }
+	return addresses, nil
+}
+
 func listenOnPrivateInterfaces(port int) ([]net.Listener, []string, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil { return nil, nil, fmt.Errorf("list network interfaces: %w", err) }

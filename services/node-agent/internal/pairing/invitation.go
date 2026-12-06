@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,6 +34,7 @@ type Invitation struct {
 	Signature    []byte    `json:"signature"`
 	Endpoint     string    `json:"endpoint,omitempty"`
 	Port         int       `json:"port,omitempty"`
+	Endpoints    []string  `json:"endpoints,omitempty"`
 }
 
 type PairingRequest struct {
@@ -174,7 +176,16 @@ func VerifyInvitation(invitation Invitation, expectedAuthority ed25519.PublicKey
 	}
 	tokenBytes, err := base64.RawURLEncoding.DecodeString(invitation.Token)
 	if err != nil || len(tokenBytes) != 32 { return errors.New("invitation token is malformed") }
-	if invitation.Endpoint != "" && (strings.ContainsAny(invitation.Endpoint, "/\\\\ ") || invitation.Port < 1 || invitation.Port > 65535) { return errors.New("invitation endpoint is invalid") }
+	if invitation.Endpoint == "" || invitation.Port < 1 || invitation.Port > 65535 {
+		return errors.New("invitation endpoint is invalid")
+	}
+	for _, endpoint := range append([]string{invitation.Endpoint}, invitation.Endpoints...) {
+		if ip := net.ParseIP(endpoint); ip != nil {
+			if !ip.IsPrivate() { return errors.New("invitation contains a non-private IP endpoint") }
+		} else if strings.ContainsAny(endpoint, "/\\\\ :") || !strings.HasSuffix(strings.ToLower(endpoint), ".local") {
+			return errors.New("invitation contains an invalid local hostname")
+		}
+	}
 	if !now.Before(invitation.ExpiresAtUTC) || invitation.CreatedAtUTC.After(now.Add(time.Minute)) {
 		return errors.New("invitation has expired or has an invalid creation time")
 	}
@@ -198,9 +209,13 @@ func GenerateDeviceIdentity() (ed25519.PublicKey, ed25519.PrivateKey, error) {
 
 // CreateInvitation returns a short-lived one-time token exactly once. The
 // caller must display it to the intended joining user and never log it.
-func (a *Authority) CreateInvitation() (Invitation, error) { return a.CreateInvitationAt("", 0) }
+func (a *Authority) CreateInvitation() (Invitation, error) { return a.CreateInvitationAt("controller.local", 38292) }
 
 func (a *Authority) CreateInvitationAt(endpoint string, port int) (Invitation, error) {
+	return a.CreateInvitationWithEndpoints(endpoint, nil, port)
+}
+
+func (a *Authority) CreateInvitationWithEndpoints(endpoint string, endpoints []string, port int) (Invitation, error) {
 	idBytes := make([]byte, 16)
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(idBytes); err != nil {
@@ -219,6 +234,7 @@ func (a *Authority) CreateInvitationAt(endpoint string, port int) (Invitation, e
 		AuthorityKey: append([]byte(nil), a.public...),
 		Endpoint: endpoint,
 		Port: port,
+		Endpoints: append([]string(nil), endpoints...),
 	}
 	payload, err := signingPayload(invitation)
 	if err != nil {
@@ -532,6 +548,7 @@ func signingPayload(invitation Invitation) ([]byte, error) {
 		AuthorityKey []byte    `json:"authority_public_key"`
 		Endpoint     string    `json:"endpoint,omitempty"`
 		Port         int       `json:"port,omitempty"`
+		Endpoints    []string  `json:"endpoints,omitempty"`
 	}{
 		ID: invitation.ID,
 		ClusterID: invitation.ClusterID,
@@ -541,6 +558,7 @@ func signingPayload(invitation Invitation) ([]byte, error) {
 		AuthorityKey: invitation.AuthorityKey,
 		Endpoint: invitation.Endpoint,
 		Port: invitation.Port,
+		Endpoints: invitation.Endpoints,
 	}
 	return json.Marshal(payload)
 }

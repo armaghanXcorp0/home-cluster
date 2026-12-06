@@ -87,10 +87,13 @@ func (a *Authority) ServerCertificate(hostnames []string) (tls.Certificate, erro
 	if err != nil { return tls.Certificate{}, err }
 
 	dnsNames := make([]string, 0, len(hostnames)*2)
+	ipAddresses := []net.IP{net.ParseIP("127.0.0.1")}
 	for _, host := range hostnames {
 		host = strings.TrimSuffix(strings.TrimSpace(host), ".")
 		if host == "" { continue }
-		if ip := net.ParseIP(host); ip == nil {
+		if ip := net.ParseIP(host); ip != nil {
+			ipAddresses = append(ipAddresses, ip)
+		} else {
 			dnsNames = append(dnsNames, host)
 			if !strings.HasSuffix(strings.ToLower(host), ".local") { dnsNames = append(dnsNames, host+".local") }
 		}
@@ -105,7 +108,7 @@ func (a *Authority) ServerCertificate(hostnames []string) (tls.Certificate, erro
 		KeyUsage: x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames: dnsNames,
-		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		IPAddresses: ipAddresses,
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caCert, serverPublic, a.private)
 	if err != nil { return tls.Certificate{}, fmt.Errorf("create enrollment server certificate: %w", err) }

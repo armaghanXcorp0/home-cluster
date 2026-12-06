@@ -74,8 +74,8 @@ func secureWrite(path string, raw []byte) error {
 	return os.Chmod(path, 0o600)
 }
 
-func newPinnedClient(invitation pairing.Invitation) (*http.Client, error) {
-	if invitation.Endpoint == "" || invitation.Port < 1 || invitation.Port > 65535 {
+func newPinnedClient(invitation pairing.Invitation, endpoint string) (*http.Client, error) {
+	if endpoint == "" || invitation.Port < 1 || invitation.Port > 65535 {
 		return nil, errors.New("invitation does not contain a valid enrollment endpoint")
 	}
 	if net.ParseIP(invitation.Endpoint) != nil || strings.ContainsAny(invitation.Endpoint, ":[]/\\ ") {
@@ -84,10 +84,10 @@ func newPinnedClient(invitation pairing.Invitation) (*http.Client, error) {
 	expectedAuthority := append(ed25519.PublicKey(nil), invitation.AuthorityKey...)
 	tlsConfig := &tls.Config{
 		MinVersion: tls.VersionTLS12,
-		ServerName: invitation.Endpoint,
+		ServerName: endpoint,
 		InsecureSkipVerify: true, // custom verifier pins the chain to the signed invitation key
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			return pairing.VerifyServerCertificate(rawCerts, expectedAuthority, invitation.Endpoint, time.Now())
+			return pairing.VerifyServerCertificate(rawCerts, expectedAuthority, endpoint, time.Now())
 		},
 	}
 	transport := &http.Transport{
@@ -156,20 +156,34 @@ func StartJoin(ctx context.Context, invitationJSON, deviceName string) (JoinStat
 	})
 	if err != nil { return JoinStatus{}, err }
 
-	client, err := newPinnedClient(invitation)
-	if err != nil { return JoinStatus{}, err }
-	defer client.CloseIdleConnections()
-
-	endpoint := url.URL{
-		Scheme: "https",
-		Host: net.JoinHostPort(invitation.Endpoint, fmt.Sprint(invitation.Port)),
-		Path: "/v1/enroll/request",
+	endpoints := append([]string{invitation.Endpoint}, invitation.Endpoints...)
+	var response *http.Response
+	var client *http.Client
+	var usedEndpoint string
+	var lastErr error
+	for _, candidate := range endpoints {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" { continue }
+		client, err = newPinnedClient(invitation, candidate)
+		if err != nil { lastErr = err; continue }
+		endpointURL := url.URL{
+			Scheme: "https",
+			Host: net.JoinHostPort(candidate, fmt.Sprint(invitation.Port)),
+			Path: "/v1/enroll/request",
+		}
+		req, requestErr := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL.String(), bytes.NewReader(requestBody))
+		if requestErr != nil { client.CloseIdleConnections(); lastErr = requestErr; continue }
+		req.Header.Set("Content-Type", "application/json")
+		response, err = client.Do(req)
+		if err == nil { usedEndpoint = candidate; break }
+		client.CloseIdleConnections()
+		lastErr = err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(requestBody))
-	if err != nil { return JoinStatus{}, err }
-	req.Header.Set("Content-Type", "application/json")
-	response, err := client.Do(req)
-	if err != nil { return JoinStatus{}, fmt.Errorf("connect to the invited HomeCluster controller: %w", err) }
+	if response == nil {
+		if lastErr == nil { lastErr = errors.New("invitation contains no usable LAN endpoints") }
+		return JoinStatus{}, fmt.Errorf("could not connect to the invited HomeCluster controller: %w", lastErr)
+	}
+	defer client.CloseIdleConnections()
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusAccepted {
 		detail, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
@@ -184,7 +198,7 @@ func StartJoin(ctx context.Context, invitationJSON, deviceName string) (JoinStat
 	}
 
 	state := joinState{
-		Invitation: invitation,
+		Invitation: func() pairing.Invitation { invitation.Endpoint = usedEndpoint; invitation.Endpoints = nil; return invitation }(),
 		RequestID: pending.RequestID,
 		DeviceID: deviceID,
 		DeviceName: deviceName,
@@ -223,7 +237,7 @@ func CheckJoin(ctx context.Context) (JoinStatus, error) {
 	var state joinState
 	if err := json.Unmarshal(raw, &state); err != nil { return JoinStatus{}, errors.New("pending join state is invalid") }
 
-	client, err := newPinnedClient(state.Invitation)
+	client, err := newPinnedClient(state.Invitation, state.Invitation.Endpoint)
 	if err != nil { return JoinStatus{}, err }
 	defer client.CloseIdleConnections()
 	endpoint := url.URL{
