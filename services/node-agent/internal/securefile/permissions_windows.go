@@ -52,12 +52,24 @@ func checkWindowsSecurityDescriptor(path string) error {
 		return errors.New("Windows did not return the current user's SID")
 	}
 
+	systemSID, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	if err != nil {
+		return fmt.Errorf("resolve Windows Local System SID: %w", err)
+	}
+	administratorsSID, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return fmt.Errorf("resolve Windows Administrators SID: %w", err)
+	}
+
 	owner, _, err := descriptor.Owner()
 	if err != nil {
 		return fmt.Errorf("read Windows security descriptor owner: %w", err)
 	}
-	if owner == nil || !owner.Equals(currentUser.User.Sid) {
-		return errors.New("private HomeCluster data must be owned by the current Windows user")
+	if owner == nil ||
+		(!owner.Equals(currentUser.User.Sid) &&
+			!owner.Equals(systemSID) &&
+			!owner.Equals(administratorsSID)) {
+		return errors.New("private HomeCluster data must be owned by the current user or a trusted Windows system principal")
 	}
 
 	dacl, _, err := descriptor.DACL()
@@ -68,15 +80,6 @@ func checkWindowsSecurityDescriptor(path string) error {
 	// is absent or null rather than assuming inherited permissions are safe.
 	if dacl == nil {
 		return errors.New("private HomeCluster data has a missing or unrestricted Windows DACL")
-	}
-
-	systemSID, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
-	if err != nil {
-		return fmt.Errorf("resolve Windows Local System SID: %w", err)
-	}
-	administratorsSID, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
-	if err != nil {
-		return fmt.Errorf("resolve Windows Administrators SID: %w", err)
 	}
 
 	for index := uint32(0); index < uint32(dacl.AceCount); index++ {

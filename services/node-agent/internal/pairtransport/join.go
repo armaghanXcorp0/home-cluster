@@ -237,7 +237,7 @@ func CheckJoin(ctx context.Context) (JoinStatus, error) {
 	info, err := os.Lstat(pendingPath)
 	if err != nil { return JoinStatus{}, errors.New("there is no pending HomeCluster join request on this computer") }
 	if !info.Mode().IsRegular() { return JoinStatus{}, errors.New("pending join state is not a regular file") }
-	if err := securefile.CheckPrivateFile(info); err != nil { return JoinStatus{}, err }
+	if err := securefile.CheckPrivateFile(pendingPath, info); err != nil { return JoinStatus{}, err }
 	raw, err := os.ReadFile(pendingPath)
 	if err != nil { return JoinStatus{}, fmt.Errorf("read pending join state: %w", err) }
 	var state joinState
@@ -348,7 +348,7 @@ func LoadMembershipStatus() (JoinStatus, error) {
 	info, err := os.Lstat(path)
 	if err != nil { return JoinStatus{}, err }
 	if !info.Mode().IsRegular() { return JoinStatus{}, errors.New("membership file is not a regular file") }
-	if err := securefile.CheckPrivateFile(info); err != nil { return JoinStatus{}, err }
+	if err := securefile.CheckPrivateFile(path, info); err != nil { return JoinStatus{}, err }
 	raw, err := os.ReadFile(path)
 	if err != nil { return JoinStatus{}, err }
 	var member memberState
@@ -392,7 +392,7 @@ func CheckControllerConnection(ctx context.Context) (ControllerConnection, error
 	info, err := os.Lstat(path)
 	if err != nil { return ControllerConnection{}, errors.New("this computer has not joined a HomeCluster") }
 	if !info.Mode().IsRegular() { return ControllerConnection{}, errors.New("membership file is not a regular file") }
-	if err := securefile.CheckPrivateFile(info); err != nil { return ControllerConnection{}, err }
+	if err := securefile.CheckPrivateFile(path, info); err != nil { return ControllerConnection{}, err }
 	raw, err := os.ReadFile(path)
 	if err != nil { return ControllerConnection{}, err }
 	var member memberState
