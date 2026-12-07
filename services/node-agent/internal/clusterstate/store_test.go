@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 )
 
 func TestCreatePersistsClusterAndAuthorityKey(t *testing.T) {
@@ -43,8 +45,8 @@ func TestCreatePersistsClusterAndAuthorityKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("authority key permissions = %o, want 600", info.Mode().Perm())
+	if err := securefile.CheckPrivateFile(store.AuthorityKeyPath(), info); err != nil {
+		t.Errorf("authority key must have private platform-specific permissions: %v", err)
 	}
 }
 

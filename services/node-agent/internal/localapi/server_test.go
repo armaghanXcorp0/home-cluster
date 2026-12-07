@@ -6,12 +6,26 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"os"
+	"runtime"
 	"time"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/clusterstate"
 )
+
+
+func isolateUserConfigDirectory(t *testing.T) {
+	t.Helper()
+	configRoot := t.TempDir()
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("APPDATA", configRoot)
+	case "darwin":
+		t.Setenv("HOME", configRoot)
+	default:
+		t.Setenv("XDG_CONFIG_HOME", configRoot)
+	}
+}
 
 func TestHealthRequiresTokenAndRejectsBrowserOrigin(t *testing.T) {
 	token := strings.Repeat("a", 64)
@@ -104,10 +118,7 @@ func TestWrongMethodIsRejected(t *testing.T) {
 }
 
 func TestClusterEndpointCreatesAndLoadsLocalCluster(t *testing.T) {
-	oldConfig := os.Getenv("XDG_CONFIG_HOME")
-	configRoot := t.TempDir()
-	if err := os.Setenv("XDG_CONFIG_HOME", configRoot); err != nil { t.Fatal(err) }
-	defer os.Setenv("XDG_CONFIG_HOME", oldConfig)
+	isolateUserConfigDirectory(t)
 
 	token := strings.Repeat("d", 64)
 	server, err := NewServer(token, "test", func() (inventory.HostInventory, error) {
@@ -145,10 +156,7 @@ func TestClusterEndpointCreatesAndLoadsLocalCluster(t *testing.T) {
 }
 
 func TestOwnerPairingAPIRequiresOwnerTokenAndSupportsInvitationAndPendingList(t *testing.T) {
-	oldConfig := os.Getenv("XDG_CONFIG_HOME")
-	configRoot := t.TempDir()
-	if err := os.Setenv("XDG_CONFIG_HOME", configRoot); err != nil { t.Fatal(err) }
-	defer os.Setenv("XDG_CONFIG_HOME", oldConfig)
+	isolateUserConfigDirectory(t)
 
 	token := strings.Repeat("e", 64)
 	server, err := NewServer(token, "test", inventory.Collect)
