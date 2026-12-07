@@ -40,6 +40,9 @@ func New(directory string) (*Store, error) {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return nil, fmt.Errorf("create cluster configuration directory: %w", err)
 	}
+	if err := os.Chmod(directory, 0o700); err != nil {
+		return nil, fmt.Errorf("restrict cluster configuration directory permissions: %w", err)
+	}
 	directoryInfo, err := os.Lstat(directory)
 	if err != nil {
 		return nil, fmt.Errorf("inspect cluster configuration directory: %w", err)

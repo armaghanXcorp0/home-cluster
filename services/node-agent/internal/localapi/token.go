@@ -29,6 +29,9 @@ func LoadOrCreateToken() (string, error) {
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return "", fmt.Errorf("create HomeCluster configuration directory: %w", err)
 	}
+	if err := os.Chmod(configDir, 0o700); err != nil {
+		return "", fmt.Errorf("restrict HomeCluster configuration directory permissions: %w", err)
+	}
 	directoryInfo, err := os.Lstat(configDir)
 	if err != nil {
 		return "", fmt.Errorf("inspect HomeCluster configuration directory: %w", err)

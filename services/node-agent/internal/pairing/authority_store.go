@@ -31,7 +31,7 @@ func LoadAuthority(clusterID, privateKeyPath string) (*Authority, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("cluster authority key path is not a regular file")
 	}
-	if err := securefile.CheckPrivateFile(info); err != nil { return nil, err }
+	if err := securefile.CheckPrivateFile(privateKeyPath, info); err != nil { return nil, err }
 	privateKey, err := os.ReadFile(privateKeyPath)
 	if err != nil {
 		return nil, fmt.Errorf("read persisted cluster authority: %w", err)
@@ -54,7 +54,7 @@ func (a *Authority) loadState() error {
 	}
 	if err != nil { return fmt.Errorf("inspect pairing state: %w", err) }
 	if !info.Mode().IsRegular() { return errors.New("pairing state path is not a regular file") }
-	if err := securefile.CheckPrivateFile(info); err != nil { return err }
+	if err := securefile.CheckPrivateFile(a.statePath, info); err != nil { return err }
 	raw, err := os.ReadFile(a.statePath)
 	if err != nil { return fmt.Errorf("read pairing state: %w", err) }
 	var state persistedState
