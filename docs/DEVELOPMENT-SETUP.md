@@ -9,7 +9,7 @@ The scaffold uses these package baselines:
 - Node.js 22.12+ (Vite 8 supports Node.js 20.19+ or 22.12+).
 - npm provided with Node.js.
 - Rust stable toolchain.
-- Go 1.27.4 for the node-agent module.
+- Go 1.27.4 to compile the node agent when building desktop installers (not required on end-user computers).
 - Tauri 2.13.x, React 19.3.x, Vite 8.4.x, and TypeScript 7.0.x.
 
 Do not use prerelease Tauri 3 packages for this Tauri 2 application.
@@ -34,7 +34,7 @@ Install the Rust stable toolchain using the official rustup instructions:
 
 https://www.rust-lang.org/tools/install
 
-Install Node.js LTS and Go 1.27.4 using their official download instructions:
+Install Node.js LTS and Go 1.27.4 using their official download instructions (Go is only needed by developers/package builders):
 
 - https://nodejs.org/en/download
 - https://go.dev/dl/
@@ -87,13 +87,14 @@ From the repository root:
 
 The Tauri CLI runs the configured Vite development server and opens the native desktop window.
 
-## 7. Build the desktop application
+## 7. Build the desktop installer
 
 From the repository root:
 
-    npm run build:desktop
+    npm run build:desktop:linux     # Linux .deb, includes the Go node agent
+    npm run build:desktop:windows   # Windows .msi, includes the Go node agent
 
-Build output and package formats depend on the host OS and installed packaging prerequisites. A successful frontend build alone is not a successful native installer build.
+The Tauri bundle hook builds a native node-agent binary for the selected target and embeds it in the installer. Go is therefore a build-time prerequisite, not an end-user installation requirement. A successful frontend build alone is not a successful native installer build.
 
 ## 8. Test and run the Go inventory probe
 

@@ -7,7 +7,11 @@ use serde_json::Value;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager, State};
 
 const AGENT_BASE_URL: &str = "http://127.0.0.1:38291";
 
@@ -330,9 +334,111 @@ fn get_controller_connection_status() -> Result<Value, String> {
         .map_err(|_| "The cluster controller returned invalid status data.".to_string())
 }
 
+/// Holds the agent process started by this desktop session. Dropping
+/// std::process::Child does not terminate the child, so the node agent keeps
+/// running when the desktop window closes and is restarted on the next app launch.
+struct ManagedAgent(Mutex<Option<Child>>);
+
+fn bundled_agent_path(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(override_path) = env::var_os("HOMECLUSTER_AGENT_PATH") {
+        let path = PathBuf::from(override_path);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err("HOMECLUSTER_AGENT_PATH does not point to a file.".to_string());
+    }
+
+    let resource_dir = app
+        .path()
+        .resource_dir()
+        .map_err(|_| "Could not locate HomeCluster's installed resource directory.".to_string())?;
+    let file_name = if cfg!(target_os = "windows") {
+        "homecluster-agent.exe"
+    } else {
+        "homecluster-agent"
+    };
+    let candidates = [
+        resource_dir.join("binaries").join(file_name),
+        resource_dir.join(file_name),
+    ];
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| format!(
+            "The bundled HomeCluster background agent is missing. Reinstall the desktop app. Looked in {}.",
+            resource_dir.display()
+        ))
+}
+
+#[tauri::command]
+fn ensure_agent_running(app: AppHandle, managed: State<'_, ManagedAgent>) -> Result<String, String> {
+    if agent_health().is_ok() {
+        return Ok("already_running".to_string());
+    }
+
+    let mut child_slot = managed.0.lock()
+        .map_err(|_| "The HomeCluster background-service manager is unavailable.".to_string())?;
+
+    if let Some(child) = child_slot.as_mut() {
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(_)) => { child_slot.take(); }
+            Err(error) => return Err(format!("Could not inspect the HomeCluster agent process: {error}")),
+        }
+    }
+
+    if child_slot.is_none() {
+        let agent_path = bundled_agent_path(&app)?;
+        let mut command = Command::new(&agent_path);
+        command.arg("serve")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let child = command.spawn().map_err(|error| format!(
+            "Could not start the bundled HomeCluster agent at {}: {error}",
+            agent_path.display()
+        ))?;
+        *child_slot = Some(child);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        if agent_health().is_ok() {
+            return Ok("started".to_string());
+        }
+        if let Some(child) = child_slot.as_mut() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    child_slot.take();
+                    return Err(format!("The HomeCluster background agent stopped before becoming ready ({status})."));
+                }
+                Ok(None) => {}
+                Err(error) => return Err(format!("Could not inspect the HomeCluster agent process: {error}")),
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("The HomeCluster background agent did not become ready within 12 seconds. Check your security software and try again.".to_string());
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+}
+
 fn main() {
     tauri::Builder::default()
+        .setup(|app| {
+            app.manage(ManagedAgent(Mutex::new(None)));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            ensure_agent_running,
             agent_health,
             agent_inventory,
             get_cluster,

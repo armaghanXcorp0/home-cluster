@@ -1,8 +1,30 @@
 # Node Agent Lifecycle
 
-The Go agent runs independently of the HomeCluster desktop window. Platform startup behavior is installed per user, without automatically granting the agent administrator/root privileges.
+## Bundled desktop application
 
-## Linux (systemd user service)
+The official Linux DEB and Windows MSI installers include a platform-native copy of the HomeCluster Go node agent. A user does not need to install Go, download source code, or run terminal commands.
+
+When the desktop app opens, its native bridge checks whether the local agent is already responding. If not, it starts the bundled agent automatically. The agent runs as the current user, keeps the loopback API on 127.0.0.1, and continues running after the desktop window closes.
+
+After a full computer restart, open HomeCluster once to start the agent again. Automatic launch of the desktop app at OS sign-in is not enabled by this milestone.
+
+## Building desktop installers
+
+Go 1.27.4 is a build-time dependency only. The Tauri bundle hook runs `scripts/build-agent.mjs` to compile the correct native agent and include it in the installer.
+
+From the repository root:
+
+    npm install
+    npm run build:desktop:linux     # Linux .deb
+    npm run build:desktop:windows   # Windows .msi
+
+The generated agent binaries under `apps/desktop/src-tauri/binaries` are build outputs and are not committed to Git.
+
+## Optional source-based per-user service installation
+
+The scripts below remain available for developers who want to run the agent independently of the desktop installer. These paths build from source and therefore require Go.
+
+### Linux (systemd user service)
 
 From the repository root:
 
@@ -22,16 +44,16 @@ Remove the service and binary while preserving the token/config:
 
     ./scripts/uninstall-agent-linux.sh
 
-The agent runs as the current user, uses a loopback-only local API, and has a restrictive systemd sandbox. To run the user service after boot without an interactive login, systemd lingering can be enabled by an administrator with `loginctl enable-linger USERNAME`. HomeCluster does not enable lingering automatically.
+The agent runs as the current user and uses a restrictive systemd sandbox. To run the user service after boot without an interactive login, systemd lingering can be enabled by an administrator with `loginctl enable-linger USERNAME`. HomeCluster does not enable lingering automatically.
 
-## Windows (per-user logon task)
+### Windows (per-user logon task)
 
 From an elevated or normal PowerShell session, at the repository root:
 
     Set-ExecutionPolicy -Scope Process Bypass
     .\scripts\install-agent-windows.ps1
 
-The script builds the agent into `%LOCALAPPDATA%\HomeCluster\bin`, registers a Task Scheduler task for the current user with a limited run level, and starts it. It starts again at that user's next logon and continues running after the desktop window closes.
+The script builds the agent into `%LOCALAPPDATA%\HomeCluster\bin`, registers a Task Scheduler task for the current user with a limited run level, and starts it. This is a per-user logon task, not a Windows Service.
 
 Check status:
 
@@ -46,20 +68,18 @@ Uninstall:
 
     .\scripts\uninstall-agent-windows.ps1
 
-This is a per-user logon task, not a Windows Service. That is intentional in this milestone: the agent runs as the same user whose token is stored in that user's AppData directory. A true Windows Service needs a separate service identity, protected machine-level credential provisioning, ACL hardening, and installer/uninstaller testing before it should be shipped.
-
 ## Local network requirements
 
-- The Go agent uses TCP 38291 on 127.0.0.1 only for desktop-to-agent API calls.
-- The TLS enrollment and approved peer endpoint uses TCP 38292 on private LAN interfaces only.
-- mDNS/DNS-SD discovery uses UDP 5353 multicast on the local network.
+- TCP 38291: loopback-only desktop-to-agent API.
+- TCP 38292: TLS enrollment and approved peer endpoint on private LAN interfaces.
+- UDP 5353: mDNS/DNS-SD multicast discovery.
 - If the host firewall blocks discovery, allow UDP 5353 multicast on the trusted private network.
 - If the host firewall blocks pairing, allow inbound TCP 38292 only from the trusted LAN/subnet. Do not expose either port to the public internet or configure router port-forwarding.
 
 ## Security notes
 
 - The agent runs as the current user, not root/Administrator.
-- The local API binds only to 127.0.0.1 and requires a random bearer token.
-- The token is stored under the user's config directory; it is not removed by these uninstall scripts.
-- LAN discovery does not grant trust or cluster access.
-- Review the scripts and service definition before using them on a production machine.
+- The local API binds only to 127.0.0.1 and requires a random per-user bearer token.
+- The token is stored under the user's configuration directory; it is not removed by the optional uninstall scripts.
+- LAN discovery never grants trust or cluster access.
+- Windows per-user ACL verification remains a hardening item; do not assume the Windows file-permission check is equivalent to the Unix owner-only mode check.

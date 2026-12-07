@@ -17,13 +17,13 @@
 - [x] Controller reconnect health using mutual TLS client certificates.
 - [x] Thirty-second member heartbeat and ONLINE/OFFLINE last-seen state.
 - [x] Dashboard invitation, pending approval, member listing and revoke controls.
-- [x] Linux systemd user service and Windows per-user Task Scheduler lifecycle scripts.
-- [x] GitHub Actions for Go tests/race/vet/build, frontend build, Linux Tauri and Windows native compilation.
+- [x] Linux systemd user service and Windows per-user Task Scheduler lifecycle scripts (optional source-based developer path).
+- [x] Linux DEB and Windows MSI bundle hooks that compile and include a native Go agent.
+- [x] Desktop starts the bundled agent on first launch without requiring Go on the user's PC.
 
 ## Automated verification
-- [ ] Latest GitHub Actions run for current branch head must finish successfully.
-- [ ] Confirm Go race tests, vet and agent build.
-- [ ] Confirm frontend and native desktop builds on Linux/Windows runners.
+- [ ] New GitHub Actions run must pass Go tests/race/vet, frontend build, Linux DEB packaging and Windows MSI packaging.
+- [ ] Download and inspect both installer artifacts; verify each contains the correct native agent executable.
 
 ## Physical acceptance required
 - [ ] Two Pop!_OS/Linux computers on the same private LAN.
@@ -34,7 +34,8 @@
 - [ ] Reboot controller/member and validate heartbeat reconnect.
 - [ ] Revoke a member and verify the next mTLS heartbeat is rejected.
 - [ ] Test with Wi-Fi client isolation, VLAN/subnet separation and firewall rules.
-- [ ] Verify actual per-user startup service behavior on each OS.
+- [ ] Verify agent startup, desktop-close persistence and OS-reboot behavior on physical Linux and Windows devices.
+- [ ] Decide and test an explicit opt-in OS sign-in autostart setting.
 
 ## Not included in this LAN-membership milestone
 - [ ] General authenticated peer-to-peer RPC for resources/storage.
@@ -43,4 +44,4 @@
 - [ ] Shared storage/file transfer.
 - [ ] Distributed workload execution.
 
-Source CI is not a substitute for the physical two-device acceptance tests.
+Windows per-user ACL validation is still a security-hardening item. Source CI is not a substitute for physical two-device acceptance tests.

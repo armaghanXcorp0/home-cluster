@@ -5,6 +5,7 @@ dist/
 .npm/
 
 # Rust / Tauri
+apps/desktop/src-tauri/binaries/
 target/
 **/target/
 apps/desktop/src-tauri/gen/

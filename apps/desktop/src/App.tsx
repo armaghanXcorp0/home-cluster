@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 type Screen = "overview" | "create" | "join" | "devices";
@@ -63,6 +63,7 @@ function App() {
     setAgentState("checking");
     setAgentError("");
     try {
+      await invoke<string>("ensure_agent_running");
       const health = await invoke<AgentHealth>("agent_health");
       const inventory = await invoke<HostInventory>("agent_inventory");
       const localCluster = await invoke<ClusterState>("get_cluster");
@@ -79,6 +80,10 @@ function App() {
       setAgentError(typeof error === "string" ? error : "Agent is not available. Start the local HomeCluster agent and try again.");
     }
   };
+
+  useEffect(() => {
+    void checkAgent();
+  }, []);
 
   const refreshPairing = async () => {
     setPairingError("");
@@ -404,10 +409,10 @@ function App() {
                   <div className="service-icon">◉</div>
                   <div>
                     <strong>{agentState === "connected" ? agentHost?.hostname : "HomeCluster agent"}</strong>
-                    <p>{agentState === "connected" ? <>{agentHost?.operating_system} · {agentHost?.architecture} · {agentHost?.logical_processors} logical processors · Agent {agentVersion}</> : agentState === "checking" ? "Checking the local agent using the native desktop connection…" : "The desktop can securely check the local agent. Start the agent service, then check the connection."}</p>
+                    <p>{agentState === "connected" ? <>{agentHost?.operating_system} · {agentHost?.architecture} · {agentHost?.logical_processors} logical processors · Agent {agentVersion}</> : agentState === "checking" ? "Checking the local agent using the native desktop connection…" : "HomeCluster starts its bundled background service automatically. Retry the connection if your computer is still starting."}</p>
                   </div>
                 </div>
-                <div className="service-actions"><button className="button button--secondary service-check-button" onClick={() => void checkAgent()} disabled={agentState === "checking"}>{agentState === "checking" ? "Checking…" : "Check agent connection"}</button></div>
+                <div className="service-actions"><button className="button button--secondary service-check-button" onClick={() => void checkAgent()} disabled={agentState === "checking"}>{agentState === "checking" ? "Checking…" : "Start / retry service"}</button></div>
                 {agentError && <p className="agent-error" role="status">{agentError}</p>}
                 <div className="service-footnote">
                   <span className="info-icon">i</span>
@@ -474,7 +479,7 @@ function App() {
                   ) : (
                     <div className="integration-notice">
                       <StatusDot tone="warning" />
-                      <div><strong>Connect the local agent first</strong><p>Return to the overview, start the HomeCluster agent and select “Check agent connection”.</p></div>
+                      <div><strong>Start the background service first</strong><p>Return to the overview and select “Start / retry service”. The installer already includes the background agent; Go does not need to be installed separately.</p></div>
                     </div>
                   )}
                   {createError && <p className="agent-error" role="alert">{createError}</p>}
