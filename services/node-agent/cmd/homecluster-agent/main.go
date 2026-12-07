@@ -68,6 +68,9 @@ func serve() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Keep joined member/controller state fresh while this agent is running.
+	go maintainControllerHeartbeat(ctx)
+
 	hostname, hostErr := os.Hostname()
 	if hostErr != nil {
 		fmt.Fprintf(os.Stderr, "HomeCluster: could not resolve host name; LAN pairing disabled: %v\n", hostErr)
