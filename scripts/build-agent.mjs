@@ -58,6 +58,27 @@ const environment = {
   CGO_ENABLED: "0",
 };
 
+// Installer jobs run independently from the Go test job. Resolve module checksums
+// here as well so the packaging runner does not rely on a go.sum created elsewhere.
+const tidyEnvironment = { ...process.env };
+delete tidyEnvironment.GOOS;
+delete tidyEnvironment.GOARCH;
+delete tidyEnvironment.CGO_ENABLED;
+
+console.log("Resolving HomeCluster agent module dependencies...");
+const tidy = spawnSync("go", ["mod", "tidy"], {
+  cwd: agentDirectory,
+  env: tidyEnvironment,
+  stdio: "inherit",
+});
+if (tidy.error) {
+  console.error(`Could not start Go module dependency resolution: ${tidy.error.message}`);
+  process.exit(1);
+}
+if (tidy.status !== 0) {
+  process.exit(tidy.status ?? 1);
+}
+
 console.log(`Building HomeCluster agent for ${goos}/${goarch}...`);
 const result = spawnSync(
   "go",
