@@ -40,6 +40,13 @@ func New(directory string) (*Store, error) {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return nil, fmt.Errorf("create cluster configuration directory: %w", err)
 	}
+	directoryInfo, err := os.Lstat(directory)
+	if err != nil {
+		return nil, fmt.Errorf("inspect cluster configuration directory: %w", err)
+	}
+	if err := securefile.CheckPrivateDirectory(directory, directoryInfo); err != nil {
+		return nil, fmt.Errorf("cluster configuration directory is not private: %w", err)
+	}
 	return &Store{directory: directory}, nil
 }
 
@@ -63,6 +70,9 @@ func (s *Store) Load() (Cluster, error) {
 	}
 	if !info.Mode().IsRegular() {
 		return Cluster{}, errors.New("cluster metadata path is not a regular file")
+	}
+	if err := securefile.CheckPrivateFile(path, info); err != nil {
+		return Cluster{}, fmt.Errorf("cluster metadata is not private: %w", err)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -90,7 +100,7 @@ func (s *Store) LoadAuthorityPrivateKey() (ed25519.PrivateKey, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("cluster authority key path is not a regular file")
 	}
-	if err := securefile.CheckPrivateFile(info); err != nil { return nil, err }
+	if err := securefile.CheckPrivateFile(path, info); err != nil { return nil, err }
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read cluster authority key: %w", err)
@@ -153,14 +163,24 @@ func (s *Store) Create(name string) (Cluster, error) {
 	if err := writeExclusive(s.AuthorityKeyPath(), privateKey, 0o600); err != nil {
 		return Cluster{}, fmt.Errorf("save cluster authority key: %w", err)
 	}
+	if err := verifyPrivateFile(s.AuthorityKeyPath()); err != nil {
+		_ = os.Remove(s.AuthorityKeyPath())
+		return Cluster{}, fmt.Errorf("new cluster authority key is not private: %w", err)
+	}
 	metadata, err := json.MarshalIndent(cluster, "", "  ")
 	if err != nil {
 		_ = os.Remove(s.AuthorityKeyPath())
 		return Cluster{}, fmt.Errorf("encode cluster metadata: %w", err)
 	}
-	if err := writeExclusive(filepath.Join(s.directory, metadataFileName), metadata, 0o600); err != nil {
+	metadataPath := filepath.Join(s.directory, metadataFileName)
+	if err := writeExclusive(metadataPath, metadata, 0o600); err != nil {
 		_ = os.Remove(s.AuthorityKeyPath())
 		return Cluster{}, fmt.Errorf("save cluster metadata: %w", err)
+	}
+	if err := verifyPrivateFile(metadataPath); err != nil {
+		_ = os.Remove(metadataPath)
+		_ = os.Remove(s.AuthorityKeyPath())
+		return Cluster{}, fmt.Errorf("new cluster metadata is not private: %w", err)
 	}
 	return cluster, nil
 }
@@ -193,4 +213,15 @@ func writeExclusive(path string, content []byte, mode os.FileMode) error {
 		return err
 	}
 	return os.Chmod(path, mode)
+}
+
+func verifyPrivateFile(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("private path is not a regular file")
+	}
+	return securefile.CheckPrivateFile(path, info)
 }

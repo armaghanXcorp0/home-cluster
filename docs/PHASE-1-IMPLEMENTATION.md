@@ -20,9 +20,11 @@
 - [x] Linux systemd user service and Windows per-user Task Scheduler lifecycle scripts (optional source-based developer path).
 - [x] Linux DEB and Windows MSI bundle hooks that compile and include a native Go agent.
 - [x] Desktop starts the bundled agent on first launch without requiring Go on the user's PC.
+- [x] Windows NTFS owner/DACL validation for the config directory, agent token, cluster metadata and authority private key.
+- [x] Windows ACL allowlist tests and a dedicated Windows node-agent CI job.
 
 ## Automated verification
-- [ ] New GitHub Actions run must pass Go tests/race/vet, frontend build, Linux DEB packaging and Windows MSI packaging.
+- [ ] Latest GitHub Actions run must pass Linux Go race/vet/build, Windows ACL tests/build, frontend build, Linux DEB packaging and Windows MSI packaging.
 - [ ] Download and inspect both installer artifacts; verify each contains the correct native agent executable.
 
 ## Physical acceptance required
@@ -44,4 +46,4 @@
 - [ ] Shared storage/file transfer.
 - [ ] Distributed workload execution.
 
-Windows per-user ACL validation is still a security-hardening item. Source CI is not a substitute for physical two-device acceptance tests.
+Windows ACL validation is implemented in source, with automated Windows-hosted tests; its behavior still needs confirmation on a real end-user Windows installation. Source CI is not a substitute for physical two-device acceptance tests.

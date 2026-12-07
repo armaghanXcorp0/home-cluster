@@ -82,4 +82,4 @@ Uninstall:
 - The local API binds only to 127.0.0.1 and requires a random per-user bearer token.
 - The token is stored under the user's configuration directory; it is not removed by the optional uninstall scripts.
 - LAN discovery never grants trust or cluster access.
-- Windows per-user ACL verification remains a hardening item; do not assume the Windows file-permission check is equivalent to the Unix owner-only mode check.
+- Windows now inspects the NTFS owner and DACL for the configuration directory, agent token, cluster metadata and authority key. The current user, Local System and local Administrators are the only accepted allow principals; missing/null DACLs, broad user-group grants and unsupported ACE types fail closed. The Windows ACL path has automated tests in the Windows CI job.

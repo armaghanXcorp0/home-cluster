@@ -10,7 +10,7 @@ Phase 1 foundation: Tauri 2 + React desktop app, bundled Go node agent, authenti
 
 The Linux DEB and Windows MSI build pipelines compile and package the matching native node agent. End users do not need to install Go or build the agent manually. On desktop launch, the app starts the bundled agent when it is not already running.
 
-Physical two-computer acceptance testing, Windows per-user ACL validation, OS sign-in autostart, and reconnect/firewall edge cases remain to be verified before calling the milestone production-ready.
+Physical two-computer acceptance testing, real-device confirmation of Windows NTFS ACL behavior, OS sign-in autostart, and reconnect/firewall edge cases remain to be verified before calling the milestone production-ready.
 
 Not implemented: shared storage/file transfer, CPU/GPU pooling, workload scheduling/execution, arbitrary remote shell, storage replication, and controller failover. No fake device metrics are displayed.
 

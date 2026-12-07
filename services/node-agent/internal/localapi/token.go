@@ -29,13 +29,20 @@ func LoadOrCreateToken() (string, error) {
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return "", fmt.Errorf("create HomeCluster configuration directory: %w", err)
 	}
+	directoryInfo, err := os.Lstat(configDir)
+	if err != nil {
+		return "", fmt.Errorf("inspect HomeCluster configuration directory: %w", err)
+	}
+	if err := securefile.CheckPrivateDirectory(configDir, directoryInfo); err != nil {
+		return "", fmt.Errorf("HomeCluster configuration directory is not private: %w", err)
+	}
 
 	tokenPath := filepath.Join(configDir, tokenFileName)
 	if info, err := os.Lstat(tokenPath); err == nil {
 		if !info.Mode().IsRegular() {
 			return "", errors.New("agent token path is not a regular file")
 		}
-		if err := securefile.CheckPrivateFile(info); err != nil { return "", err }
+		if err := securefile.CheckPrivateFile(tokenPath, info); err != nil { return "", err }
 		raw, err := os.ReadFile(tokenPath)
 		if err != nil {
 			return "", fmt.Errorf("read agent token: %w", err)
@@ -75,7 +82,17 @@ func LoadOrCreateToken() (string, error) {
 		return "", fmt.Errorf("close agent token: %w", err)
 	}
 	if err := os.Chmod(tokenPath, 0o600); err != nil {
+		_ = os.Remove(tokenPath)
 		return "", fmt.Errorf("restrict agent token permissions: %w", err)
+	}
+	createdInfo, err := os.Lstat(tokenPath)
+	if err != nil {
+		_ = os.Remove(tokenPath)
+		return "", fmt.Errorf("inspect newly created agent token: %w", err)
+	}
+	if err := securefile.CheckPrivateFile(tokenPath, createdInfo); err != nil {
+		_ = os.Remove(tokenPath)
+		return "", fmt.Errorf("new agent token is not private: %w", err)
 	}
 
 	return token, nil
