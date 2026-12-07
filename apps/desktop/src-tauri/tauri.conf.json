@@ -6,9 +6,8 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run build",
-    "frontendDist": "../dist",
-    "beforeBundleCommand": "npm run build:agent"
+    "beforeBuildCommand": "npm run build && npm run build:agent",
+    "frontendDist": "../dist"
   },
   "app": {
     "windows": [
