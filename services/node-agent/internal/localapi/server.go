@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairtransport"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/storage"
 )
 
 const (
@@ -41,6 +43,7 @@ type Server struct {
 	collector         func() (inventory.HostInventory, error)
 	resourceCollector func(context.Context) (resources.Snapshot, error)
 	clusterStore      *clusterstate.Store
+	storageStore      *storage.Store
 	pairingMu         sync.Mutex
 	pairing           *pairing.Authority
 	pairingID         string
@@ -59,15 +62,21 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	if err != nil {
 		return nil, fmt.Errorf("initialize local cluster storage: %w", err)
 	}
+	storageStore, err := storage.NewForCurrentUser()
+	if err != nil {
+		return nil, fmt.Errorf("initialize private shared-folder storage: %w", err)
+	}
 	server := &Server{
 		token: token, version: version, collector: collector,
-		resourceCollector: resources.Collect, clusterStore: clusterStore,
+		resourceCollector: resources.Collect, clusterStore: clusterStore, storageStore: storageStore,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/health", server.handleHealth)
 	mux.HandleFunc("/v1/inventory", server.handleInventory)
 	mux.HandleFunc("/v1/resources", server.handleResources)
 	mux.HandleFunc("/v1/resources/sharing", server.handleResourceSharing)
+	mux.HandleFunc("/v1/storage/shares", server.handleStorageShares)
+	mux.HandleFunc("/v1/storage/shares/", server.handleStorageShare)
 	mux.HandleFunc("/v1/cluster", server.handleCluster)
 	mux.HandleFunc("/v1/pairing/", server.handlePairing)
 	mux.HandleFunc("/v1/join", server.handleJoin)
@@ -258,6 +267,78 @@ func (s *Server) handleResourceSharing(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+
+func (s *Server) handleStorageShares(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		shares, err := s.storageStore.List()
+		if err != nil { http.Error(w, "could not read shared folders", http.StatusInternalServerError); return }
+		writeJSON(w, map[string]any{"shares": shares})
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		var request struct {
+			Path string `json:"path"`
+			Name string `json:"name"`
+		}
+		if err := decoder.Decode(&request); err != nil || strings.TrimSpace(request.Path) == "" {
+			http.Error(w, "select a folder to share", http.StatusBadRequest)
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			http.Error(w, "request must contain one JSON object", http.StatusBadRequest)
+			return
+		}
+		share, err := s.storageStore.AddFolder(request.Path, request.Name)
+		if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+		writeJSON(w, share)
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleStorageShare(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/storage/shares/"), "/"), "/")
+	if len(parts) == 0 || parts[0] == "" || parts[0] == "." || parts[0] == ".." {
+		http.NotFound(w, r)
+		return
+	}
+	shareID := parts[0]
+	if len(parts) == 2 && parts[1] == "remove" && r.Method == http.MethodPost {
+		if err := s.storageStore.Remove(shareID); err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if len(parts) != 2 {
+		http.NotFound(w, r)
+		return
+	}
+	switch parts[1] {
+	case "entries":
+		if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+		entries, err := s.storageStore.ListEntries(shareID, r.URL.Query().Get("path"))
+		if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+		writeJSON(w, map[string]any{"entries": entries})
+	case "file":
+		if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+		file, entry, err := s.storageStore.OpenFile(shareID, r.URL.Query().Get("path"))
+		if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+		defer file.Close()
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": entry.Name}))
+		w.Header().Set("Content-Length", strconv.FormatInt(entry.SizeBytes, 10))
+		if _, err := io.Copy(w, file); err != nil {
+			// The client may have disconnected; do not write a second response.
+			return
+		}
+	default:
+		http.NotFound(w, r)
 	}
 }
 
