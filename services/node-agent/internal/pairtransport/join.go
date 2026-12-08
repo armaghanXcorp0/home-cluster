@@ -18,11 +18,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/discovery"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 )
 
 const (
@@ -50,6 +52,7 @@ type joinState struct {
 
 type memberState struct {
 	ClusterID string `json:"cluster_id"`
+	ShareResources bool `json:"share_resources"`
 	ControllerEndpoint string `json:"controller_endpoint"`
 	ControllerEndpoints []string `json:"controller_endpoints,omitempty"`
 	ControllerPort int `json:"controller_port"`
@@ -61,12 +64,104 @@ type memberState struct {
 	JoinedAtUTC time.Time `json:"joined_at_utc"`
 }
 
+var memberStateMu sync.Mutex
+
 func localConfigDirectory() (string, error) {
 	root, err := os.UserConfigDir()
 	if err != nil { return "", fmt.Errorf("resolve user configuration directory: %w", err) }
 	path := filepath.Join(root, "com.homecluster.desktop")
 	if err := os.MkdirAll(path, 0o700); err != nil { return "", fmt.Errorf("create HomeCluster configuration directory: %w", err) }
 	return path, nil
+}
+
+
+func readMemberStateFile() (string, string, memberState, error) {
+	configDir, err := localConfigDirectory()
+	if err != nil { return "", "", memberState{}, err }
+	path := filepath.Join(configDir, membershipFile)
+	memberStateMu.Lock()
+	defer memberStateMu.Unlock()
+	info, err := os.Lstat(path)
+	if err != nil { return configDir, path, memberState{}, err }
+	if !info.Mode().IsRegular() { return configDir, path, memberState{}, errors.New("membership file is not a regular file") }
+	if err := securefile.CheckPrivateFile(path, info); err != nil { return configDir, path, memberState{}, err }
+	raw, err := os.ReadFile(path)
+	if err != nil { return configDir, path, memberState{}, err }
+	var member memberState
+	if err := json.Unmarshal(raw, &member); err != nil { return configDir, path, memberState{}, errors.New("saved membership file is invalid") }
+	if member.ClusterID == "" || member.DeviceID == "" || len(member.PrivateKey) != ed25519.PrivateKeySize {
+		return configDir, path, memberState{}, errors.New("saved membership information is incomplete")
+	}
+	return configDir, path, member, nil
+}
+
+func writeMemberStateFile(path string, member memberState) error {
+	raw, err := json.MarshalIndent(member, "", "  ")
+	if err != nil { return err }
+	memberStateMu.Lock()
+	defer memberStateMu.Unlock()
+	return secureWrite(path, raw)
+}
+
+func ResourceSharingState() (enabled bool, isMember bool, err error) {
+	_, _, member, err := readMemberStateFile()
+	if errors.Is(err, os.ErrNotExist) { return false, false, nil }
+	if err != nil { return false, false, err }
+	return member.ShareResources, true, nil
+}
+
+func SetResourceSharingEnabled(enabled bool) error {
+	_, path, member, err := readMemberStateFile()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) { return errors.New("join a HomeCluster before sharing computer resources") }
+		return err
+	}
+	member.ShareResources = enabled
+	return writeMemberStateFile(path, member)
+}
+
+func ReportResourcesToController(ctx context.Context) error {
+	enabled, isMember, err := ResourceSharingState()
+	if err != nil { return err }
+	if !isMember || !enabled { return nil }
+	_, _, member, err := readMemberStateFile()
+	if err != nil { return err }
+	if member.ControllerEndpoint == "" || member.ControllerPort < 1 || member.ControllerPort > 65535 {
+		return errors.New("saved controller endpoint is incomplete")
+	}
+	snapshot, err := resources.Collect(ctx)
+	if err != nil { return fmt.Errorf("collect local resources: %w", err) }
+	body, err := json.Marshal(snapshot)
+	if err != nil { return err }
+	root, err := x509.ParseCertificate(member.AuthorityDER)
+	if err != nil { return errors.New("saved cluster authority certificate is invalid") }
+	authorityPublic, ok := root.PublicKey.(ed25519.PublicKey)
+	if !ok { return errors.New("saved cluster authority key is invalid") }
+	endpoint := member.ControllerEndpoint
+	invitation := pairing.Invitation{Endpoint: endpoint, Port: member.ControllerPort, AuthorityKey: authorityPublic}
+	client, err := newPinnedClient(invitation, endpoint)
+	if err != nil { return err }
+	defer client.CloseIdleConnections()
+	client.Timeout = 8 * time.Second
+	leaf, err := x509.ParseCertificate(member.CertificateDER)
+	if err != nil { return errors.New("saved membership certificate is invalid") }
+	if len(member.PrivateKey) != ed25519.PrivateKeySize { return errors.New("saved device private key is invalid") }
+	clientCertificate := tls.Certificate{
+		Certificate: [][]byte{member.CertificateDER, member.AuthorityDER},
+		PrivateKey: ed25519.PrivateKey(member.PrivateKey),
+		Leaf: leaf,
+	}
+	client.Transport.(*http.Transport).TLSClientConfig.Certificates = []tls.Certificate{clientCertificate}
+	target := url.URL{Scheme: "https", Host: net.JoinHostPort(endpoint, fmt.Sprint(member.ControllerPort)), Path: "/v1/controller/resources"}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
+	if err != nil { return err }
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil { return fmt.Errorf("send resource report to controller: %w", err) }
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden { return ErrControllerRejected }
+	if response.StatusCode != http.StatusNoContent { return fmt.Errorf("controller rejected resource report (%s)", response.Status) }
+	return nil
 }
 
 func secureWrite(path string, raw []byte) error {
@@ -386,18 +481,12 @@ type ControllerConnection struct {
 var ErrControllerRejected = errors.New("controller rejected this device certificate; the device may have been revoked")
 
 func CheckControllerConnection(ctx context.Context) (ControllerConnection, error) {
-	configDir, err := localConfigDirectory()
-	if err != nil { return ControllerConnection{}, err }
-	path := filepath.Join(configDir, membershipFile)
-	info, err := os.Lstat(path)
-	if err != nil { return ControllerConnection{}, errors.New("this computer has not joined a HomeCluster") }
-	if !info.Mode().IsRegular() { return ControllerConnection{}, errors.New("membership file is not a regular file") }
-	if err := securefile.CheckPrivateFile(path, info); err != nil { return ControllerConnection{}, err }
-	raw, err := os.ReadFile(path)
-	if err != nil { return ControllerConnection{}, err }
-	var member memberState
-	if err := json.Unmarshal(raw, &member); err != nil { return ControllerConnection{}, errors.New("saved membership file is invalid") }
-	if member.ClusterID == "" || member.ControllerEndpoint == "" || member.ControllerPort < 1 || member.ControllerPort > 65535 {
+	_, path, member, err := readMemberStateFile()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) { return ControllerConnection{}, errors.New("this computer has not joined a HomeCluster") }
+		return ControllerConnection{}, err
+	}
+	if member.ControllerEndpoint == "" || member.ControllerPort < 1 || member.ControllerPort > 65535 {
 		return ControllerConnection{}, errors.New("saved controller connection information is incomplete")
 	}
 
@@ -520,9 +609,11 @@ func checkControllerAtEndpoint(ctx context.Context, member memberState, endpoint
 
 func saveControllerEndpoint(path string, member *memberState, endpoint string) error {
 	if member.ControllerEndpoint == endpoint { return nil }
-	member.ControllerEndpoint = endpoint
-	raw, err := json.MarshalIndent(member, "", "  ")
-	if err != nil { return fmt.Errorf("encode updated controller address: %w", err) }
-	if err := secureWrite(path, raw); err != nil { return fmt.Errorf("save updated controller address: %w", err) }
+	_, currentPath, current, err := readMemberStateFile()
+	if err != nil { return fmt.Errorf("read current membership before updating controller address: %w", err) }
+	if currentPath != path { return errors.New("membership configuration path changed during reconnect") }
+	current.ControllerEndpoint = endpoint
+	if err := writeMemberStateFile(path, current); err != nil { return fmt.Errorf("save updated controller address: %w", err) }
+	*member = current
 	return nil
 }

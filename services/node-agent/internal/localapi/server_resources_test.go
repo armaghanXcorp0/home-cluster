@@ -61,3 +61,32 @@ func TestResourcesEndpointRejectsNonGetMethod(t *testing.T) {
 		t.Fatalf("resources POST status = %d, want %d", response.Code, http.StatusMethodNotAllowed)
 	}
 }
+
+
+func TestResourceSharingEndpointIsOptInForPairedMembers(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("2", 64)
+	server, err := NewServer(token, "test", inventory.Collect)
+	if err != nil { t.Fatal(err) }
+	handler := server.authenticated(http.HandlerFunc(server.handleResourceSharing))
+
+	get := httptest.NewRequest(http.MethodGet, "/v1/resources/sharing", nil)
+	get.RemoteAddr = "127.0.0.1:53003"
+	get.Header.Set("Authorization", "Bearer "+token)
+	getResponse := httptest.NewRecorder()
+	handler.ServeHTTP(getResponse, get)
+	if getResponse.Code != http.StatusOK { t.Fatalf("sharing GET status = %d", getResponse.Code) }
+	var current map[string]any
+	if err := json.Unmarshal(getResponse.Body.Bytes(), &current); err != nil { t.Fatal(err) }
+	if current["is_member"] != false || current["enabled"] != false {
+		t.Fatalf("unpaired computer should report sharing disabled: %+v", current)
+	}
+
+	post := httptest.NewRequest(http.MethodPost, "/v1/resources/sharing", strings.NewReader(`{"enabled":true}`))
+	post.RemoteAddr = "127.0.0.1:53003"
+	post.Header.Set("Authorization", "Bearer "+token)
+	post.Header.Set("Content-Type", "application/json")
+	postResponse := httptest.NewRecorder()
+	handler.ServeHTTP(postResponse, post)
+	if postResponse.Code != http.StatusConflict { t.Fatalf("unpaired sharing POST status = %d, want %d", postResponse.Code, http.StatusConflict) }
+}

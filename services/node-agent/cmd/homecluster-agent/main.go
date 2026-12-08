@@ -96,7 +96,11 @@ func maintainControllerHeartbeat(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
-		_, _ = pairtransport.CheckControllerConnection(ctx)
+		if _, err := pairtransport.CheckControllerConnection(ctx); err == nil {
+			if enabled, isMember, stateErr := pairtransport.ResourceSharingState(); stateErr == nil && enabled && isMember {
+				_ = pairtransport.ReportResourcesToController(ctx)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return

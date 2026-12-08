@@ -67,6 +67,7 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/health", server.handleHealth)
 	mux.HandleFunc("/v1/inventory", server.handleInventory)
 	mux.HandleFunc("/v1/resources", server.handleResources)
+	mux.HandleFunc("/v1/resources/sharing", server.handleResourceSharing)
 	mux.HandleFunc("/v1/cluster", server.handleCluster)
 	mux.HandleFunc("/v1/pairing/", server.handlePairing)
 	mux.HandleFunc("/v1/join", server.handleJoin)
@@ -230,6 +231,36 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
 
 // handleResources returns live measurements for this computer only. It remains
 // behind the authenticated loopback API; this endpoint is not a LAN peer API.
+func (s *Server) handleResourceSharing(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		enabled, isMember, err := pairtransport.ResourceSharingState()
+		if err != nil { http.Error(w, "could not read resource-sharing preference", http.StatusInternalServerError); return }
+		writeJSON(w, map[string]any{"is_member": isMember, "enabled": enabled})
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, 1024)
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		var request struct { Enabled *bool `json:"enabled"` }
+		if err := decoder.Decode(&request); err != nil || request.Enabled == nil {
+			http.Error(w, "resource-sharing request must include enabled", http.StatusBadRequest)
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			http.Error(w, "request must contain one JSON object", http.StatusBadRequest)
+			return
+		}
+		if err := pairtransport.SetResourceSharingEnabled(*request.Enabled); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, map[string]any{"is_member": true, "enabled": *request.Enabled})
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
 func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
