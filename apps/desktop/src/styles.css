@@ -237,6 +237,14 @@ button:disabled { cursor: not-allowed; }
 .service-status strong { color: #51617a; font-size: 10px; }
 .service-status p { margin: 5px 0 0; color: #8d99ad; font-size: 9px; line-height: 1.6; }
 .service-footnote { display: flex; gap: 8px; color: #9aa4b5; font-size: 8px; line-height: 1.6; }
+.startup-setting { margin: 2px 0 14px 43px; padding: 10px 11px; border: 1px solid #edf0f6; border-radius: 9px; background: #fbfcfe; }
+.startup-setting-label { display: flex; align-items: center; gap: 9px; color: #586780; cursor: pointer; }
+.startup-setting-input { width: 15px; height: 15px; flex: 0 0 15px; margin: 0; accent-color: #5874e8; }
+.startup-setting-copy { display: flex; flex-direction: column; gap: 3px; }
+.startup-setting-copy strong { font-size: 9px; font-weight: 750; }
+.startup-setting-copy small { color: #929db0; font-size: 8px; line-height: 1.4; }
+.startup-setting-input:disabled { cursor: wait; opacity: .65; }
+.startup-setting-error { margin: 7px 0 0 24px; color: #b66b4f; font-size: 8px; line-height: 1.5; }
 .info-icon { width: 14px; height: 14px; flex: 0 0 14px; display: grid; place-items: center; border: 1px solid #b9c4d5; border-radius: 50%; color: #8290a5; font-size: 9px; font-weight: 700; }
 .page-footer { display: flex; justify-content: space-between; padding-top: 22px; color: #a2acbc; font-size: 8px; }
 

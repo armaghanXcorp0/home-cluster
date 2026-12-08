@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
 
 type Screen = "overview" | "create" | "join" | "devices";
 type PairingInvitation = { id: string; cluster_id: string; token: string; created_at_utc: string; expires_at_utc: string; authority_public_key: string; signature: string; endpoint: string; endpoints?: string[]; port: number };
@@ -30,6 +31,9 @@ function StatusDot({ tone = "muted" }: { tone?: "muted" | "warning" | "success" 
 
 function App() {
   const [screen, setScreen] = useState<Screen>("overview");
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [autostartLoading, setAutostartLoading] = useState(true);
+  const [autostartError, setAutostartError] = useState("");
   const [clusterName, setClusterName] = useState("My HomeCluster");
   const [showCreateReview, setShowCreateReview] = useState(false);
   const [inviteCode, setInviteCode] = useState("");
@@ -84,6 +88,34 @@ function App() {
   useEffect(() => {
     void checkAgent();
   }, []);
+
+  useEffect(() => {
+    void isAutostartEnabled()
+      .then(setAutostartEnabled)
+      .catch(() => setAutostartError("Could not read the sign-in startup setting on this computer."))
+      .finally(() => setAutostartLoading(false));
+  }, []);
+
+  const updateAutostart = async (enabled: boolean) => {
+    setAutostartLoading(true);
+    setAutostartError("");
+    try {
+      if (enabled) {
+        await enableAutostart();
+      } else {
+        await disableAutostart();
+      }
+      const actualSetting = await isAutostartEnabled();
+      setAutostartEnabled(actualSetting);
+      if (actualSetting !== enabled) {
+        throw new Error("The operating system did not apply the requested startup setting.");
+      }
+    } catch (error) {
+      setAutostartError(typeof error === "string" ? error : "Could not update the sign-in startup setting.");
+    } finally {
+      setAutostartLoading(false);
+    }
+  };
 
   const refreshPairing = async () => {
     setPairingError("");
@@ -414,6 +446,16 @@ function App() {
                 </div>
                 <div className="service-actions"><button className="button button--secondary service-check-button" onClick={() => void checkAgent()} disabled={agentState === "checking"}>{agentState === "checking" ? "Checking…" : "Start / retry service"}</button></div>
                 {agentError && <p className="agent-error" role="status">{agentError}</p>}
+                <div className="startup-setting">
+                  <label className="startup-setting-label" htmlFor="autostart-toggle">
+                    <input id="autostart-toggle" className="startup-setting-input" type="checkbox" checked={autostartEnabled} disabled={autostartLoading} onChange={(event) => void updateAutostart(event.target.checked)} />
+                    <span className="startup-setting-copy">
+                      <strong>Start HomeCluster when I sign in</strong>
+                      <small>{autostartLoading ? "Checking this computer…" : autostartEnabled ? "Enabled on this computer." : "Off by default. Turn on to reconnect after sign-in."}</small>
+                    </span>
+                  </label>
+                  {autostartError && <p className="startup-setting-error" role="status">{autostartError}</p>}
+                </div>
                 <div className="service-footnote">
                   <span className="info-icon">i</span>
                   {clusterState?.configured ? "Cluster identity and signing key are saved locally. Other computers still need to pair." : agentState === "connected" ? "This computer inventory is real. Create a cluster to save this computer as its first node." : "No computer has been added and no hardware metrics are being simulated."}
