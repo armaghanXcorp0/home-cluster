@@ -94,6 +94,11 @@ func (a *Authority) loadState() error {
 		if member.ClusterID != a.clusterID || member.DeviceID != id { return fmt.Errorf("membership record %q does not match this cluster", id) }
 		a.members[id] = member
 	}
+	for id, name := range state.MemberNames {
+		if _, exists := a.members[id]; !exists { continue }
+		if len(name) == 0 || len(name) > MaxDeviceNameBytes { return fmt.Errorf("member %q has an invalid display name", id) }
+		a.memberNames[id] = name
+	}
 	for id, revoked := range state.Revoked { if revoked { a.revoked[id] = true } }
 	for id, snapshot := range state.ResourceSnapshots {
 		if _, exists := a.members[id]; !exists || a.revoked[id] { continue }

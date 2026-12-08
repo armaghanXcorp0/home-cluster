@@ -58,6 +58,7 @@ type MembershipCertificate struct {
 
 type MemberDevice struct {
 	DeviceID string `json:"device_id"`
+	DeviceName string `json:"device_name"`
 	Status string `json:"status"`
 	Online bool `json:"online"`
 	LastSeenUTC *time.Time `json:"last_seen_utc,omitempty"`
@@ -121,6 +122,7 @@ type persistedState struct {
 	Revoked             map[string]bool                    `json:"revoked"`
 	Completed           map[string]persistedCompleted      `json:"completed_requests"`
 	ResourceSnapshots  map[string]resources.Snapshot     `json:"resource_snapshots,omitempty"`
+	MemberNames map[string]string `json:"member_names,omitempty"`
 }
 
 type Authority struct {
@@ -135,6 +137,7 @@ type Authority struct {
 	revoked        map[string]bool
 	lastSeen       map[string]time.Time
 	resourceSnapshots map[string]resources.Snapshot
+	memberNames map[string]string
 	statePath      string
 	now            func() time.Time
 }
@@ -164,6 +167,7 @@ func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
 		revoked:        make(map[string]bool),
 		lastSeen:       make(map[string]time.Time),
 		resourceSnapshots: make(map[string]resources.Snapshot),
+		memberNames: make(map[string]string),
 		now:            time.Now,
 	}
 }
@@ -396,9 +400,12 @@ func (a *Authority) ApprovePending(requestID string) (MembershipCertificate, err
 	delete(a.pendingRequest, requestID)
 	a.completed[requestID] = completedRequest{tokenHash: request.tokenHash, status: "approved", certificate: &result, expires: a.now().Add(ApprovalLifetime)}
 	a.members[request.deviceID] = result
+	previousName, hadPreviousName := a.memberNames[request.deviceID]
+	a.memberNames[request.deviceID] = request.deviceName
 	delete(a.revoked, request.deviceID)
 	if err := a.saveLocked(); err != nil {
 		delete(a.members, request.deviceID)
+		if hadPreviousName { a.memberNames[request.deviceID] = previousName } else { delete(a.memberNames, request.deviceID) }
 		delete(a.completed, requestID)
 		a.pendingRequest[requestID] = request
 		return MembershipCertificate{}, fmt.Errorf("persist approved membership: %w", err)
@@ -484,7 +491,9 @@ func (a *Authority) ListMembers() []MemberDevice {
 		if a.revoked[id] { status = "revoked" }
 		var lastSeenUTC *time.Time
 		if seen { value := lastSeen.UTC(); lastSeenUTC = &value }
-		device := MemberDevice{DeviceID: id, Status: status, Online: online, LastSeenUTC: lastSeenUTC}
+		deviceName := a.memberNames[id]
+		if deviceName == "" { deviceName = id }
+		device := MemberDevice{DeviceID: id, DeviceName: deviceName, Status: status, Online: online, LastSeenUTC: lastSeenUTC}
 		if snapshot, ok := a.resourceSnapshots[id]; ok && !a.revoked[id] {
 			copy := snapshot
 			device.ResourceSnapshot = &copy
@@ -552,6 +561,7 @@ func (a *Authority) saveLocked() error {
 		Revoked: make(map[string]bool, len(a.revoked)),
 		Completed: make(map[string]persistedCompleted, len(a.completed)),
 		ResourceSnapshots: make(map[string]resources.Snapshot, len(a.resourceSnapshots)),
+		MemberNames: make(map[string]string, len(a.memberNames)),
 	}
 	for id, invitation := range a.pending {
 		state.PendingInvitations[id] = persistedInvitation{
@@ -571,6 +581,9 @@ func (a *Authority) saveLocked() error {
 	}
 	for id, member := range a.members {
 		state.Members[id] = member
+	}
+	for id, name := range a.memberNames {
+		if _, exists := a.members[id]; exists { state.MemberNames[id] = name }
 	}
 	for id, done := range a.completed {
 		state.Completed[id] = persistedCompleted{TokenHash: hex.EncodeToString(done.tokenHash[:]), Status: done.status, Certificate: done.certificate, Expires: done.expires}

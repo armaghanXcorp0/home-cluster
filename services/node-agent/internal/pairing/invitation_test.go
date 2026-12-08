@@ -63,6 +63,10 @@ func TestPairingRequiresExplicitOwnerApproval(t *testing.T) {
 	if !authority.IsDeviceActive("device-test") {
 		t.Fatal("approved device should be active")
 	}
+	members := authority.ListMembers()
+	if len(members) != 1 || members[0].DeviceName != "Test computer" {
+		t.Fatalf("approved member display name was not retained: %+v", members)
+	}
 	roots := x509.NewCertPool()
 	root, err := x509.ParseCertificate(result.AuthorityDER)
 	if err != nil { t.Fatal(err) }
@@ -127,6 +131,10 @@ func TestPersistedAuthorityRetainsPendingInvitationsAndMembership(t *testing.T) 
 	reloadedAgain, err := LoadAuthority("cluster-persist", private)
 	if err != nil { t.Fatal(err) }
 	if !reloadedAgain.IsDeviceActive("persisted-device") { t.Fatal("approved membership was not restored") }
+	persistedMembers := reloadedAgain.ListMembers()
+	if len(persistedMembers) != 1 || persistedMembers[0].DeviceName != "Test computer" {
+		t.Fatalf("persisted member name was not restored: %+v", persistedMembers)
+	}
 	if err := reloadedAgain.RevokeDevice("persisted-device"); err != nil { t.Fatal(err) }
 
 	lastLoad, err := LoadAuthority("cluster-persist", private)
