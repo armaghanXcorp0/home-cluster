@@ -1,6 +1,7 @@
 package pairtransport
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"path/filepath"
 	"testing"
