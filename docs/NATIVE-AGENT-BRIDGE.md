@@ -1,18 +1,19 @@
 # Native Desktop-to-Agent Bridge
 
-The Tauri Rust host exposes two native commands to the React UI:
+The Tauri Rust host exposes authenticated commands to the React UI for agent health, real host inventory, cluster state, discovery, invitations, joining, membership approval/rejection, revocation and controller connection status.
 
-- `agent_health` — authenticated request to the local agent health endpoint.
-- `agent_inventory` — authenticated request for real host inventory.
+The native process reads the random bearer token from the per-user HomeCluster configuration directory. The token is never passed to React/browser JavaScript. Requests to the local API are fixed to `127.0.0.1:38291`, disable environment proxies and use bounded timeouts.
 
-The native process reads the token from the same per-user configuration directory used by the Go agent. The token is not passed to React/browser JavaScript. Requests are fixed to 127.0.0.1:38291, use a three-second timeout, disable environment proxies, and send a bearer token.
+## Agent lifecycle
 
-## Start the agent
+The desktop application bundles the platform-native Go agent in its Linux DEB and Windows MSI installer. On desktop launch the UI invokes the native bridge to check and start the bundled agent when it is not already responding. Go is a build-time dependency only; end users do not need Go or a separate terminal-based service installation.
 
-The bridge does not start or install the agent yet. Start it separately using the foreground command or the Linux systemd user service documented in AGENT-SERVICE.md.
+The agent runs as the current user, keeps its management API bound to loopback, and continues running after the desktop window closes. After a full computer restart, open HomeCluster once unless optional **Start HomeCluster when I sign in** has been enabled in the overview screen. That opt-in setting registers the desktop application with the operating system's per-user startup mechanism; it is off by default.
 
 ## Security boundary
 
-The API uses loopback HTTP plus a high-entropy local bearer token. It is not TLS and is not intended for LAN use. The token file is protected by OS user-directory permissions on Linux/macOS and inherited per-user ACLs on Windows; Windows ACL hardening still requires platform validation. Never send the token to the webview, log it, or bind the agent to a LAN interface.
+The local management API uses loopback HTTP plus a high-entropy local bearer token. It is not TLS and is not intended for LAN use. The token is not exposed to the webview, logged, or sent over the network.
 
-The UI should show an unavailable state if the agent is not running; it must not synthesize metrics.
+On Unix-like systems, private files and directories are checked against restrictive owner-only permissions. On Windows, the agent inspects NTFS owner and DACL information for its private configuration directory and sensitive files; untrusted broad principals and unsupported ACE types are rejected. Automated Windows ACL tests run in GitHub Actions, but real-device Windows installation and ACL behavior still require physical confirmation.
+
+The UI must show an unavailable state if the agent cannot start; it must not synthesize hardware metrics.
