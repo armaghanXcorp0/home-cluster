@@ -1,49 +1,40 @@
 # Connect multiple computers on one LAN
 
-This guide covers the first secure membership flow for HomeCluster. All computers must be on a trusted private LAN (same Wi-Fi/Ethernet network, or routable private subnets).
+This guide covers the first secure membership flow for HomeCluster. All computers must be on a trusted private LAN (the same Wi-Fi/Ethernet network, or routable private subnets).
 
-## 1. Prepare each computer
+## 1. Install HomeCluster on each computer
 
-Install the supported Go toolchain (Go 1.27.4) and build the node agent from the repository:
+1. Download the installer that matches the computer: Linux `.deb` for supported Debian/Ubuntu-based systems such as Pop!_OS, or Windows `.msi`.
+2. Install HomeCluster and open it from the applications menu or Start menu.
+3. The installer already includes the matching background agent. Go, source code, terminal commands and a separate agent installer are not required for normal use.
+4. Keep HomeCluster open while pairing the computers. The agent continues running if you close the desktop window.
+
+The optional **Start HomeCluster when I sign in** setting on the overview screen can start the app automatically when the current user signs in. It is off by default.
+
+### Developer-only source build
+
+The following steps are for developers building the agent from source, not for end users:
 
     cd services/node-agent
     go mod tidy
     go build -trimpath -o homecluster-agent ./cmd/homecluster-agent
 
-Install or copy the agent binary to each computer. The user service installers currently build it locally from the repository source tree.
-
-### Linux / Pop!_OS
-
-From the repository root:
-
-    chmod +x scripts/install-agent-linux.sh scripts/uninstall-agent-linux.sh
-    ./scripts/install-agent-linux.sh
-
-The agent runs as the current desktop user using a systemd user service. It does not require root access to run.
-
-### Windows
-
-Open PowerShell in the repository root:
-
-    Set-ExecutionPolicy -Scope Process Bypass
-    .\scripts\install-agent-windows.ps1
-
-This registers a per-user Task Scheduler logon task at a limited run level. It is not a machine-wide Windows Service.
+Optional source-based service scripts are documented in [AGENT-SERVICE.md](AGENT-SERVICE.md).
 
 ## 2. Create the cluster on the first computer
 
 1. Open HomeCluster.
-2. Select **Check agent connection** on the overview screen.
+2. On the overview screen, wait for **Computer status** to show **Connected**. Use **Start / retry service** if the local agent is still starting.
 3. Select **Create a cluster**, enter a name and confirm.
 4. Open **My computers**.
 5. Select **Create invitation** and copy the complete invitation JSON.
 
-The invitation lasts five minutes, is single-use and is signed by the cluster authority key. It includes the controller's .local hostname plus detected private interface IP addresses as fallbacks if local hostname resolution is unavailable.
+The invitation lasts five minutes, is single-use and is signed by the cluster authority key. It includes the controller's `.local` hostname plus detected private interface IP addresses as fallbacks if local hostname resolution is unavailable.
 
 ## 3. Join another computer
 
-1. Ensure the node agent is running on the joining computer.
-2. Open HomeCluster and select **Join an existing cluster**.
+1. Open HomeCluster on the joining computer.
+2. Select **Join an existing cluster**.
 3. Check **Nearby HomeCluster computers**. This is discovery only; it does not trust or connect a device by itself.
 4. Paste the complete invitation JSON from the controller owner.
 5. Enter a device name and confirm that you trust the invitation source.
@@ -79,3 +70,5 @@ Selecting **Revoke access** invalidates the member in the controller's persisten
 ## Current scope
 
 This milestone establishes discovery, invitation, secure membership, owner approval, heartbeat/last-seen and revocation. It does not yet provide distributed CPU/GPU pooling, remote shell, general peer-to-peer RPC, shared storage, workload execution, or scheduling.
+
+Physical two-computer acceptance tests are still required before the LAN pairing flow can be described as production-ready.
