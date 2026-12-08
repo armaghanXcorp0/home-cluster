@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 )
 
 const (
@@ -59,6 +61,7 @@ type MemberDevice struct {
 	Status string `json:"status"`
 	Online bool `json:"online"`
 	LastSeenUTC *time.Time `json:"last_seen_utc,omitempty"`
+	ResourceSnapshot *resources.Snapshot `json:"resource_snapshot,omitempty"`
 }
 
 type PendingDevice struct {
@@ -117,6 +120,7 @@ type persistedState struct {
 	Members            map[string]MembershipCertificate  `json:"members"`
 	Revoked             map[string]bool                    `json:"revoked"`
 	Completed           map[string]persistedCompleted      `json:"completed_requests"`
+	ResourceSnapshots  map[string]resources.Snapshot     `json:"resource_snapshots,omitempty"`
 }
 
 type Authority struct {
@@ -130,6 +134,7 @@ type Authority struct {
 	members        map[string]MembershipCertificate
 	revoked        map[string]bool
 	lastSeen       map[string]time.Time
+	resourceSnapshots map[string]resources.Snapshot
 	statePath      string
 	now            func() time.Time
 }
@@ -158,6 +163,7 @@ func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
 		members:        make(map[string]MembershipCertificate),
 		revoked:        make(map[string]bool),
 		lastSeen:       make(map[string]time.Time),
+		resourceSnapshots: make(map[string]resources.Snapshot),
 		now:            time.Now,
 	}
 }
@@ -454,11 +460,14 @@ func (a *Authority) RevokeDevice(deviceID string) error {
 	}
 	previous := a.revoked[deviceID]
 	lastSeen, hadLastSeen := a.lastSeen[deviceID]
+	resourceSnapshot, hadResourceSnapshot := a.resourceSnapshots[deviceID]
 	a.revoked[deviceID] = true
 	delete(a.lastSeen, deviceID)
+	delete(a.resourceSnapshots, deviceID)
 	if err := a.saveLocked(); err != nil {
 		a.revoked[deviceID] = previous
 		if hadLastSeen { a.lastSeen[deviceID] = lastSeen }
+		if hadResourceSnapshot { a.resourceSnapshots[deviceID] = resourceSnapshot }
 		return fmt.Errorf("persist device revocation: %w", err)
 	}
 	return nil
@@ -475,7 +484,12 @@ func (a *Authority) ListMembers() []MemberDevice {
 		if a.revoked[id] { status = "revoked" }
 		var lastSeenUTC *time.Time
 		if seen { value := lastSeen.UTC(); lastSeenUTC = &value }
-		result = append(result, MemberDevice{DeviceID: id, Status: status, Online: online, LastSeenUTC: lastSeenUTC})
+		device := MemberDevice{DeviceID: id, Status: status, Online: online, LastSeenUTC: lastSeenUTC}
+		if snapshot, ok := a.resourceSnapshots[id]; ok && !a.revoked[id] {
+			copy := snapshot
+			device.ResourceSnapshot = &copy
+		}
+		result = append(result, device)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].DeviceID < result[j].DeviceID })
 	return result
@@ -487,6 +501,26 @@ func (a *Authority) MarkSeen(deviceID string) bool {
 	if _, exists := a.members[deviceID]; !exists || a.revoked[deviceID] { return false }
 	a.lastSeen[deviceID] = a.now().UTC()
 	return true
+}
+
+// SaveResourceSnapshot stores fresh telemetry only from an approved, active member.
+func (a *Authority) SaveResourceSnapshot(deviceID string, snapshot resources.Snapshot) error {
+	if err := resources.ValidateSnapshot(snapshot, a.now()); err != nil {
+		return fmt.Errorf("resource report is invalid: %w", err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, exists := a.members[deviceID]; !exists || a.revoked[deviceID] {
+		return errors.New("device membership is not active")
+	}
+	previous, hadPrevious := a.resourceSnapshots[deviceID]
+	a.resourceSnapshots[deviceID] = snapshot
+	a.lastSeen[deviceID] = a.now().UTC()
+	if err := a.saveLocked(); err != nil {
+		if hadPrevious { a.resourceSnapshots[deviceID] = previous } else { delete(a.resourceSnapshots, deviceID) }
+		return fmt.Errorf("persist member resource report: %w", err)
+	}
+	return nil
 }
 
 func (a *Authority) IsDeviceActive(deviceID string) bool {
@@ -517,6 +551,7 @@ func (a *Authority) saveLocked() error {
 		Members: make(map[string]MembershipCertificate, len(a.members)),
 		Revoked: make(map[string]bool, len(a.revoked)),
 		Completed: make(map[string]persistedCompleted, len(a.completed)),
+		ResourceSnapshots: make(map[string]resources.Snapshot, len(a.resourceSnapshots)),
 	}
 	for id, invitation := range a.pending {
 		state.PendingInvitations[id] = persistedInvitation{
@@ -542,6 +577,9 @@ func (a *Authority) saveLocked() error {
 	}
 	for id, revoked := range a.revoked {
 		if revoked { state.Revoked[id] = true }
+	}
+	for id, snapshot := range a.resourceSnapshots {
+		if !a.revoked[id] { state.ResourceSnapshots[id] = snapshot }
 	}
 	raw, err := json.MarshalIndent(state, "", "  ")
 	if err != nil { return err }

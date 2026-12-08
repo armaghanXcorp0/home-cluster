@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 )
 
 func NewAuthorityFromPrivateKey(clusterID string, privateKey ed25519.PrivateKey) (*Authority, error) {
@@ -94,6 +95,13 @@ func (a *Authority) loadState() error {
 		a.members[id] = member
 	}
 	for id, revoked := range state.Revoked { if revoked { a.revoked[id] = true } }
+	for id, snapshot := range state.ResourceSnapshots {
+		if _, exists := a.members[id]; !exists || a.revoked[id] { continue }
+		if err := resources.ValidateSnapshotValues(snapshot); err != nil {
+			return fmt.Errorf("member %q has invalid stored resource data: %w", id, err)
+		}
+		a.resourceSnapshots[id] = snapshot
+	}
 	return nil
 }
 

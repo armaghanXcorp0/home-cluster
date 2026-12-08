@@ -190,3 +190,64 @@ func TestControllerHealthRequiresApprovedMemberAndRejectsRevokedMember(t *testin
 	server.handleControllerHealth(revoked, request)
 	if revoked.Code != http.StatusForbidden { t.Fatalf("revoked member status = %d, body=%s", revoked.Code, revoked.Body.String()) }
 }
+
+func TestControllerResourceReportRequiresApprovedMemberAndPersistsSnapshot(t *testing.T) {
+	authority, err := pairing.NewAuthority("resource-report-cluster")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	publicKey, privateKey, err := pairing.GenerateDeviceIdentity()
+	if err != nil { t.Fatal(err) }
+	proof, err := pairing.BuildProof(invitation, "resource-report-device", privateKey)
+	if err != nil { t.Fatal(err) }
+	pending, err := authority.RequestPairing(pairing.PairingRequest{
+		InvitationID: invitation.ID, ClusterID: invitation.ClusterID, Token: invitation.Token,
+		DeviceID: "resource-report-device", DeviceName: "Telemetry computer",
+		DevicePublicKey: publicKey, ProofSignature: proof,
+	})
+	if err != nil { t.Fatal(err) }
+	membership, err := authority.ApprovePending(pending.RequestID)
+	if err != nil { t.Fatal(err) }
+	leaf, err := x509.ParseCertificate(membership.CertificateDER)
+	if err != nil { t.Fatal(err) }
+
+	server, err := NewServer("owner", DefaultPort, func() (*pairing.Authority, error) { return authority, nil })
+	if err != nil { t.Fatal(err) }
+	snapshot := resources.Snapshot{
+		CollectedAtUTC: time.Now().UTC(),
+		CPU: resources.CPUStats{UtilizationPercent: 24.5, LogicalProcessors: 8},
+		Memory: resources.MemoryStats{TotalBytes: 16 << 30, AvailableBytes: 10 << 30, UsedBytes: 6 << 30, UsedPercent: 37.5},
+		Disks: []resources.DiskStats{{Name: "System", MountPoint: "/", TotalBytes: 1000, FreeBytes: 400, AvailableBytes: 350, UsedBytes: 600, UsedPercent: 60}},
+		Network: &resources.NetworkStats{Available: true, InterfaceCount: 1, ReceivedBytes: 1024, SentBytes: 2048},
+	}
+	body, err := json.Marshal(snapshot)
+	if err != nil { t.Fatal(err) }
+
+	noCert := httptest.NewRequest(http.MethodPost, "/v1/controller/resources", bytes.NewReader(body))
+	noCert.TLS = &tls.ConnectionState{Version: tls.VersionTLS13}
+	noCertResponse := httptest.NewRecorder()
+	server.handleControllerResources(noCertResponse, noCert)
+	if noCertResponse.Code != http.StatusUnauthorized { t.Fatalf("missing certificate status = %d", noCertResponse.Code) }
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/controller/resources", bytes.NewReader(body))
+	request.TLS = &tls.ConnectionState{Version: tls.VersionTLS13, PeerCertificates: []*x509.Certificate{leaf}}
+	response := httptest.NewRecorder()
+	server.handleControllerResources(response, request)
+	if response.Code != http.StatusNoContent { t.Fatalf("resource report status = %d, body = %s", response.Code, response.Body.String()) }
+
+	members := authority.ListMembers()
+	if len(members) != 1 || members[0].ResourceSnapshot == nil {
+		t.Fatalf("controller did not persist the member resource report: %+v", members)
+	}
+	if members[0].ResourceSnapshot.Memory.TotalBytes != snapshot.Memory.TotalBytes {
+		t.Fatalf("persisted memory total = %d, want %d", members[0].ResourceSnapshot.Memory.TotalBytes, snapshot.Memory.TotalBytes)
+	}
+
+	if err := authority.RevokeDevice("resource-report-device"); err != nil { t.Fatal(err) }
+	revoked := httptest.NewRecorder()
+	server.handleControllerResources(revoked, request)
+	if revoked.Code != http.StatusForbidden { t.Fatalf("revoked report status = %d, want %d", revoked.Code, http.StatusForbidden) }
+	if members = authority.ListMembers(); len(members) != 1 || members[0].ResourceSnapshot != nil {
+		t.Fatalf("revocation must clear stored resource telemetry: %+v", members)
+	}
+}
