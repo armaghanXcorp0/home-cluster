@@ -374,3 +374,24 @@ button:disabled { cursor: not-allowed; }
 @media (max-width: 1050px) {
   .resource-metric-grid, .resource-detail-grid { grid-template-columns: 1fr; }
 }
+
+.resource-sharing-panel { min-height: 0; margin-bottom: 14px; padding: 14px 16px; }
+.resource-sharing-label { display: flex; align-items: flex-start; gap: 10px; color: #53627a; cursor: pointer; }
+.resource-sharing-label input { width: 15px; height: 15px; flex: 0 0 15px; margin: 1px 0 0; accent-color: #5874e8; }
+.resource-sharing-label span { display: flex; flex-direction: column; gap: 4px; }
+.resource-sharing-label strong { font-size: 9px; font-weight: 750; line-height: 1.5; }
+.resource-sharing-label small { color: #929db0; font-size: 8px; line-height: 1.5; }
+.resource-sharing-panel > p { margin: 9px 0 0 25px; color: #929db0; font-size: 8px; line-height: 1.6; }
+.resource-inline-error { margin: 8px 0 0 25px; color: #b66b4f; font-size: 8px; line-height: 1.5; }
+.resource-members-panel { min-height: 0; margin-top: 15px; }
+.resource-members-intro { margin: 9px 0 0; color: #929db0; font-size: 8px; line-height: 1.6; }
+.resource-member-list { margin-top: 10px; }
+.resource-member-row { padding: 13px 0; border-top: 1px solid #eff2f6; }
+.resource-member-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.resource-member-heading > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.resource-member-heading strong { color: #53627a; font-size: 9px; overflow-wrap: anywhere; }
+.resource-member-heading span { color: #929db0; font-size: 8px; }
+.resource-member-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 11px; }
+.resource-member-metrics > span { display: flex; flex-direction: column; gap: 5px; padding: 9px; border: 1px solid #edf0f6; border-radius: 8px; color: #929db0; font-size: 8px; }
+.resource-member-metrics strong { color: #53627a; font-size: 10px; overflow-wrap: anywhere; }
+@media (max-width: 1050px) { .resource-member-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

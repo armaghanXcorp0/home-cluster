@@ -78,6 +78,12 @@ struct ResourceSnapshot {
     warnings: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+struct ResourceSharingState {
+    is_member: bool,
+    enabled: bool,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 struct ClusterMetadata {
     id: String,
@@ -193,6 +199,33 @@ fn agent_resources() -> Result<ResourceSnapshot, String> {
         .map_err(|_| "The local agent could not collect resource measurements.".to_string())?
         .json::<ResourceSnapshot>()
         .map_err(|_| "The local agent returned an invalid resource snapshot.".to_string())
+}
+
+fn resource_sharing_request(method: Method, enabled: Option<bool>) -> Result<ResourceSharingState, String> {
+    let (client, token) = agent_client()?;
+    let mut request = client
+        .request(method, format!("{AGENT_BASE_URL}/v1/resources/sharing"))
+        .bearer_auth(token);
+    if let Some(value) = enabled {
+        request = request.json(&serde_json::json!({ "enabled": value }));
+    }
+    request
+        .send()
+        .map_err(|_| "HomeCluster agent is not responding on this computer.".to_string())?
+        .error_for_status()
+        .map_err(|_| "The local agent could not update the resource-sharing setting.".to_string())?
+        .json::<ResourceSharingState>()
+        .map_err(|_| "The local agent returned an invalid resource-sharing response.".to_string())
+}
+
+#[tauri::command]
+fn get_resource_sharing_state() -> Result<ResourceSharingState, String> {
+    resource_sharing_request(Method::GET, None)
+}
+
+#[tauri::command]
+fn set_resource_sharing_enabled(enabled: bool) -> Result<ResourceSharingState, String> {
+    resource_sharing_request(Method::POST, Some(enabled))
 }
 
 #[tauri::command]
@@ -503,6 +536,8 @@ fn main() {
             agent_health,
             agent_inventory,
             agent_resources,
+            get_resource_sharing_state,
+            set_resource_sharing_enabled,
             get_cluster,
             create_cluster,
             create_pairing_invitation,

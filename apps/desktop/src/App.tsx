@@ -13,7 +13,8 @@ type ResourceSnapshot = {
 };
 type PairingInvitation = { id: string; cluster_id: string; token: string; created_at_utc: string; expires_at_utc: string; authority_public_key: string; signature: string; endpoint: string; endpoints?: string[]; port: number };
 type PendingDevice = { request_id: string; device_id: string; device_name: string; requested_at_utc: string; expires_at_utc: string };
-type MemberDevice = { device_id: string; status: string; online?: boolean; last_seen_utc?: string };
+type MemberDevice = { device_id: string; status: string; online?: boolean; last_seen_utc?: string; resource_snapshot?: ResourceSnapshot | null };
+type ResourceSharingState = { is_member: boolean; enabled: boolean };
 type JoinResult = { status: string; request_id?: string; cluster_id?: string; device_id?: string; device_name?: string };
 type AgentHealth = { status: string; protocol: string; agent_version: string; server_time_utc: string };
 type HostInventory = { hostname: string; operating_system: string; architecture: string; logical_processors: number; collected_at_utc: string };
@@ -90,6 +91,11 @@ function App() {
   const [resourceSnapshot, setResourceSnapshot] = useState<ResourceSnapshot | null>(null);
   const [resourceLoading, setResourceLoading] = useState(false);
   const [resourceError, setResourceError] = useState("");
+  const [clusterMembers, setClusterMembers] = useState<MemberDevice[]>([]);
+  const [resourceSharingIsMember, setResourceSharingIsMember] = useState(false);
+  const [resourceSharingEnabled, setResourceSharingEnabledState] = useState(false);
+  const [resourceSharingLoading, setResourceSharingLoading] = useState(false);
+  const [resourceSharingError, setResourceSharingError] = useState("");
 
   const refreshResources = useCallback(async () => {
     if (agentState !== "connected") {
@@ -101,12 +107,20 @@ function App() {
     try {
       const snapshot = await invoke<ResourceSnapshot>("agent_resources");
       setResourceSnapshot(snapshot);
+      if (clusterState?.configured) {
+        try {
+          const response = await invoke<{ devices: MemberDevice[] }>("list_pairing_devices");
+          setClusterMembers(response.devices ?? []);
+        } catch {
+          setClusterMembers([]);
+        }
+      }
     } catch (error) {
       setResourceError(typeof error === "string" ? error : "Could not read this computer's resource measurements.");
     } finally {
       setResourceLoading(false);
     }
-  }, [agentState]);
+  }, [agentState, clusterState?.configured]);
 
   useEffect(() => {
     if (screen !== "resources") return;
@@ -123,6 +137,16 @@ function App() {
       const health = await invoke<AgentHealth>("agent_health");
       const inventory = await invoke<HostInventory>("agent_inventory");
       const localCluster = await invoke<ClusterState>("get_cluster");
+      try {
+        const sharing = await invoke<ResourceSharingState>("get_resource_sharing_state");
+        setResourceSharingIsMember(sharing.is_member);
+        setResourceSharingEnabledState(sharing.enabled);
+        setResourceSharingError("");
+      } catch {
+        setResourceSharingIsMember(false);
+        setResourceSharingEnabledState(false);
+        setResourceSharingError("Could not read the resource-sharing preference.");
+      }
       if (health.status !== "ok" || health.protocol !== "homecluster.local.v1") {
         throw new Error("The local agent returned an incompatible status.");
       }
@@ -319,6 +343,21 @@ function App() {
     }
   };
 
+  const updateResourceSharing = async (enabled: boolean) => {
+    setResourceSharingLoading(true);
+    setResourceSharingError("");
+    try {
+      const result = await invoke<ResourceSharingState>("set_resource_sharing_enabled", { enabled });
+      setResourceSharingIsMember(result.is_member);
+      setResourceSharingEnabledState(result.enabled);
+    } catch (error) {
+      setResourceSharingError(typeof error === "string" ? error : "Could not update the resource-sharing setting.");
+    } finally {
+      setResourceSharingLoading(false);
+    }
+  };
+
+  const reportingMembers = clusterMembers.filter((device) => device.status === "active" && device.resource_snapshot);
   const goHome = () => setScreen("overview");
   const openResources = () => {
     setResourceError("");
@@ -541,6 +580,26 @@ function App() {
               <button className="button button--secondary" onClick={() => void refreshResources()} disabled={resourceLoading || agentState !== "connected"}>{resourceLoading ? "Refreshing…" : "Refresh now"}</button>
             </div>
             {resourceError && <div className="pairing-error" role="alert">{resourceError}</div>}
+            {resourceSharingIsMember && (
+              <section className="panel resource-sharing-panel">
+                <label className="resource-sharing-label" htmlFor="share-resource-telemetry">
+                  <input
+                    id="share-resource-telemetry"
+                    type="checkbox"
+                    checked={resourceSharingEnabled}
+                    disabled={resourceSharingLoading}
+                    onChange={(event) => void updateResourceSharing(event.target.checked)}
+                  />
+                  <span>
+                    <strong>Share this computer’s resource readings with the cluster owner</strong>
+                    <small>{resourceSharingLoading ? "Updating this computer’s setting…" : resourceSharingEnabled ? "Enabled. Fresh resource readings are sent every 30 seconds over the encrypted member connection." : "Off by default. Nothing is sent until you turn this on."}</small>
+                  </span>
+                </label>
+                <p>Only CPU, memory, system-disk and supported network counters are shared. This does not allow remote control or access to your files.</p>
+                {resourceSharingError && <div className="resource-inline-error" role="alert">{resourceSharingError}</div>}
+              </section>
+            )}
+            {resourceSharingError && !resourceSharingIsMember && <div className="pairing-error" role="alert">{resourceSharingError}</div>}
             {!resourceSnapshot ? (
               <section className="panel resource-empty">
                 <strong>{resourceLoading ? "Reading real hardware measurements…" : "Resource information is not available yet"}</strong>
@@ -613,6 +672,43 @@ function App() {
                 )}
                 <p className="resource-updated">Last updated {new Date(resourceSnapshot.collected_at_utc).toLocaleTimeString()}</p>
               </>
+            )}
+            {clusterState?.configured && (
+              <section className="panel resource-members-panel">
+                <div className="panel-heading">
+                  <div><div className="eyebrow">CLUSTER MEMBER REPORTS</div><h2>Resources shared by other computers</h2></div>
+                  <span className="step-count">{reportingMembers.length} reporting</span>
+                </div>
+                <p className="resource-members-intro">Each joined computer chooses whether to share. These readings stay separate and are not added together or pooled.</p>
+                {reportingMembers.length === 0 ? (
+                  <p className="member-empty">No approved member is sharing resource readings yet. Enable resource sharing from the Resources screen on each joining computer.</p>
+                ) : (
+                  <div className="resource-member-list">
+                    {reportingMembers.map((device) => {
+                      const report = device.resource_snapshot!;
+                      const reportTime = new Date(report.collected_at_utc);
+                      const isStale = !Number.isFinite(reportTime.getTime()) || Date.now() - reportTime.getTime() > 90_000;
+                      return (
+                        <div className="resource-member-row" key={device.device_id}>
+                          <div className="resource-member-heading">
+                            <div>
+                              <strong>{device.device_id}</strong>
+                              <span>{device.online ? "Online" : "Offline"} · {isStale ? "Last report is stale" : `Updated ${reportTime.toLocaleTimeString()}`}</span>
+                            </div>
+                            <span className={isStale ? "member-status" : "member-status member-status--active"}>{isStale ? "STALE" : "REPORTING"}</span>
+                          </div>
+                          <div className="resource-member-metrics">
+                            <span>CPU <strong>{formatPercent(report.cpu.utilization_percent)}</strong></span>
+                            <span>RAM <strong>{formatPercent(report.memory.used_percent)}</strong></span>
+                            <span>System disk <strong>{report.disks.length ? formatPercent(report.disks[0].used_percent) : "Unavailable"}</strong></span>
+                            <span>Memory <strong>{formatBytes(report.memory.used_bytes)} / {formatBytes(report.memory.total_bytes)}</strong></span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
             )}
           </div>
         )}
