@@ -95,12 +95,31 @@ func readMemberStateFile() (string, string, memberState, error) {
 	return configDir, path, member, nil
 }
 
-func writeMemberStateFile(path string, member memberState) error {
-	raw, err := json.MarshalIndent(member, "", "  ")
-	if err != nil { return err }
+func updateMemberStateFile(update func(*memberState) error) (memberState, error) {
+	configDir, err := localConfigDirectory()
+	if err != nil { return memberState{}, err }
+	path := filepath.Join(configDir, membershipFile)
+
 	memberStateMu.Lock()
 	defer memberStateMu.Unlock()
-	return secureWrite(path, raw)
+
+	info, err := os.Lstat(path)
+	if err != nil { return memberState{}, err }
+	if !info.Mode().IsRegular() { return memberState{}, errors.New("membership file is not a regular file") }
+	if err := securefile.CheckPrivateFile(path, info); err != nil { return memberState{}, err }
+	raw, err := os.ReadFile(path)
+	if err != nil { return memberState{}, err }
+
+	var member memberState
+	if err := json.Unmarshal(raw, &member); err != nil { return memberState{}, errors.New("saved membership file is invalid") }
+	if member.ClusterID == "" || member.DeviceID == "" || len(member.PrivateKey) != ed25519.PrivateKeySize {
+		return memberState{}, errors.New("saved membership information is incomplete")
+	}
+	if err := update(&member); err != nil { return memberState{}, err }
+	updated, err := json.MarshalIndent(member, "", "  ")
+	if err != nil { return memberState{}, err }
+	if err := secureWrite(path, updated); err != nil { return memberState{}, err }
+	return member, nil
 }
 
 func ResourceSharingState() (enabled bool, isMember bool, err error) {
@@ -111,13 +130,14 @@ func ResourceSharingState() (enabled bool, isMember bool, err error) {
 }
 
 func SetResourceSharingEnabled(enabled bool) error {
-	_, path, member, err := readMemberStateFile()
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) { return errors.New("join a HomeCluster before sharing computer resources") }
-		return err
+	_, err := updateMemberStateFile(func(member *memberState) error {
+		member.ShareResources = enabled
+		return nil
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("join a HomeCluster before sharing computer resources")
 	}
-	member.ShareResources = enabled
-	return writeMemberStateFile(path, member)
+	return err
 }
 
 func ReportResourcesToController(ctx context.Context) error {
@@ -609,11 +629,19 @@ func checkControllerAtEndpoint(ctx context.Context, member memberState, endpoint
 
 func saveControllerEndpoint(path string, member *memberState, endpoint string) error {
 	if member.ControllerEndpoint == endpoint { return nil }
-	_, currentPath, current, err := readMemberStateFile()
-	if err != nil { return fmt.Errorf("read current membership before updating controller address: %w", err) }
-	if currentPath != path { return errors.New("membership configuration path changed during reconnect") }
-	current.ControllerEndpoint = endpoint
-	if err := writeMemberStateFile(path, current); err != nil { return fmt.Errorf("save updated controller address: %w", err) }
-	*member = current
+	configDir, err := localConfigDirectory()
+	if err != nil { return err }
+	if filepath.Clean(path) != filepath.Join(configDir, membershipFile) {
+		return errors.New("membership configuration path changed during reconnect")
+	}
+	updated, err := updateMemberStateFile(func(current *memberState) error {
+		if current.ClusterID != member.ClusterID || current.DeviceID != member.DeviceID {
+			return errors.New("membership identity changed during controller reconnect")
+		}
+		current.ControllerEndpoint = endpoint
+		return nil
+	})
+	if err != nil { return fmt.Errorf("save updated controller address: %w", err) }
+	*member = updated
 	return nil
 }
