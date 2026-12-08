@@ -1,8 +1,16 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
 
-type Screen = "overview" | "create" | "join" | "devices";
+type Screen = "overview" | "create" | "join" | "devices" | "resources";
+type ResourceSnapshot = {
+  collected_at_utc: string;
+  cpu: { utilization_percent: number; logical_processors: number };
+  memory: { total_bytes: number; available_bytes: number; used_bytes: number; used_percent: number };
+  disks: Array<{ name: string; mount_point: string; filesystem?: string; total_bytes: number; free_bytes: number; available_bytes: number; used_bytes: number; used_percent: number }>;
+  network: { available: boolean; interface_count: number; received_bytes: number; sent_bytes: number } | null;
+  warnings: string[];
+};
 type PairingInvitation = { id: string; cluster_id: string; token: string; created_at_utc: string; expires_at_utc: string; authority_public_key: string; signature: string; endpoint: string; endpoints?: string[]; port: number };
 type PendingDevice = { request_id: string; device_id: string; device_name: string; requested_at_utc: string; expires_at_utc: string };
 type MemberDevice = { device_id: string; status: string; online?: boolean; last_seen_utc?: string };
@@ -27,6 +35,23 @@ function BrandMark() {
 
 function StatusDot({ tone = "muted" }: { tone?: "muted" | "warning" | "success" }) {
   return <span className={"status-dot status-dot--" + tone} aria-hidden="true" />;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "Unavailable";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let amount = bytes;
+  let unit = -1;
+  do {
+    amount /= 1024;
+    unit += 1;
+  } while (amount >= 1024 && unit < units.length - 1);
+  return `${amount.toFixed(1)} ${units[unit]}`;
+}
+
+function formatPercent(value: number): string {
+  return Number.isFinite(value) ? `${value.toFixed(1)}%` : "Unavailable";
 }
 
 function App() {
@@ -62,6 +87,33 @@ function App() {
   const [controllerConnection, setControllerConnection] = useState<ControllerConnection | null>(null);
   const [checkingController, setCheckingController] = useState(false);
   const [controllerError, setControllerError] = useState("");
+  const [resourceSnapshot, setResourceSnapshot] = useState<ResourceSnapshot | null>(null);
+  const [resourceLoading, setResourceLoading] = useState(false);
+  const [resourceError, setResourceError] = useState("");
+
+  const refreshResources = useCallback(async () => {
+    if (agentState !== "connected") {
+      setResourceError("Connect the local HomeCluster agent to view this computer's resources.");
+      return;
+    }
+    setResourceLoading(true);
+    setResourceError("");
+    try {
+      const snapshot = await invoke<ResourceSnapshot>("agent_resources");
+      setResourceSnapshot(snapshot);
+    } catch (error) {
+      setResourceError(typeof error === "string" ? error : "Could not read this computer's resource measurements.");
+    } finally {
+      setResourceLoading(false);
+    }
+  }, [agentState]);
+
+  useEffect(() => {
+    if (screen !== "resources") return;
+    void refreshResources();
+    const timer = window.setInterval(() => void refreshResources(), 5000);
+    return () => window.clearInterval(timer);
+  }, [screen, refreshResources]);
 
   const checkAgent = async () => {
     setAgentState("checking");
@@ -268,6 +320,10 @@ function App() {
   };
 
   const goHome = () => setScreen("overview");
+  const openResources = () => {
+    setResourceError("");
+    setScreen("resources");
+  };
 
   return (
     <div className="app-shell">
@@ -290,10 +346,9 @@ function App() {
             <span className="nav-icon">▦</span>
             <span>My computers</span>
           </button>
-          <button className="nav-item" disabled title="Resource management is planned for a later Phase 1 milestone">
+          <button className={screen === "resources" ? "nav-item nav-item--active" : "nav-item"} disabled={agentState !== "connected"} onClick={openResources} title={agentState !== "connected" ? "Connect the local agent first" : "View live resources on this computer"}>
             <span className="nav-icon">◫</span>
             <span>Resources</span>
-            <span className="nav-soon">SOON</span>
           </button>
           <button className="nav-item" disabled title="Storage management is planned for a later Phase 1 milestone">
             <span className="nav-icon">▤</span>
@@ -327,7 +382,7 @@ function App() {
           <div className="breadcrumb">
             <span>HomeCluster</span>
             <span className="breadcrumb-separator">/</span>
-            <strong>{screen === "overview" ? "Overview" : screen === "create" ? "Create a cluster" : screen === "join" ? "Join a cluster" : "My computers"}</strong>
+            <strong>{screen === "overview" ? "Overview" : screen === "create" ? "Create a cluster" : screen === "join" ? "Join a cluster" : screen === "resources" ? "Resources" : "My computers"}</strong>
           </div>
           <div className="topbar-right">
             <span className="network-label"><span className="network-pulse" /> DESKTOP · LOCAL-FIRST</span>
@@ -376,21 +431,21 @@ function App() {
             <section className="section-heading">
               <div>
                 <div className="eyebrow">LIVE OVERVIEW</div>
-                <h2>Your network at a glance</h2>
+                <h2>This computer at a glance</h2>
               </div>
               <div className="not-connected"><StatusDot tone={clusterState?.configured ? "success" : "warning"} /> {clusterState?.configured ? "Cluster ready" : "Cluster not set up"}</div>
             </section>
 
-            <section className="metric-grid" aria-label="Cluster metrics">
+            <section className="metric-grid" aria-label="This computer metrics">
               <article className="metric-card">
-                <div className="metric-card-top"><span>CONNECTED COMPUTERS</span><span className="metric-icon metric-icon--blue">▦</span></div>
-                <strong className="metric-value">{agentState === "connected" ? "1" : "—"}</strong>
-                <p>{agentState === "connected" ? "This computer is connected locally" : "Waiting for the node service"}</p>
+                <div className="metric-card-top"><span>LOCAL AGENT</span><span className="metric-icon metric-icon--blue">▦</span></div>
+                <strong className="metric-value">{agentState === "connected" ? "READY" : "—"}</strong>
+                <p>{agentState === "connected" ? "Running on this computer" : "Waiting for the node service"}</p>
               </article>
               <article className="metric-card">
-                <div className="metric-card-top"><span>AVAILABLE COMPUTE</span><span className="metric-icon metric-icon--violet">⌁</span></div>
+                <div className="metric-card-top"><span>PROCESSOR THREADS</span><span className="metric-icon metric-icon--violet">⌁</span></div>
                 <strong className="metric-value">{agentState === "connected" && agentHost ? agentHost.logical_processors : "—"}</strong>
-                <p>{agentState === "connected" ? "Logical processors on this computer" : "Per-device capacity will appear here"}</p>
+                <p>{agentState === "connected" ? "Logical processors on this computer" : "Unavailable until the agent connects"}</p>
               </article>
               <article className="metric-card">
                 <div className="metric-card-top"><span>SHARED STORAGE</span><span className="metric-icon metric-icon--teal">▤</span></div>
@@ -467,6 +522,98 @@ function App() {
               <span>HomeCluster is currently in its foundation stage.</span>
               <span>Designed for your private LAN</span>
             </footer>
+          </div>
+        )}
+
+        {screen === "resources" && (
+          <div className="page-content flow-content resources-content">
+            <button className="back-link" onClick={goHome}>← Back to overview</button>
+            <div className="flow-header">
+              <div className="eyebrow">LIVE COMPUTER MONITORING</div>
+              <h1>Resources on this computer.</h1>
+              <p>These are measurements from this computer only. They are not combined with other computers in your cluster.</p>
+            </div>
+            <div className="resource-toolbar">
+              <div>
+                <strong>{agentHost?.hostname ?? "This computer"}</strong>
+                <span>{agentHost?.operating_system ?? "Local device"} · Updates every 5 seconds</span>
+              </div>
+              <button className="button button--secondary" onClick={() => void refreshResources()} disabled={resourceLoading || agentState !== "connected"}>{resourceLoading ? "Refreshing…" : "Refresh now"}</button>
+            </div>
+            {resourceError && <div className="pairing-error" role="alert">{resourceError}</div>}
+            {!resourceSnapshot ? (
+              <section className="panel resource-empty">
+                <strong>{resourceLoading ? "Reading real hardware measurements…" : "Resource information is not available yet"}</strong>
+                <p>{resourceLoading ? "CPU usage is sampled briefly; memory and disk details are read from the operating system." : "Check the local agent connection and refresh this screen."}</p>
+              </section>
+            ) : (
+              <>
+                <div className="resource-metric-grid">
+                  <article className="panel resource-stat">
+                    <div className="metric-card-top"><span>CPU UTILIZATION</span><span className="metric-icon metric-icon--blue">⌁</span></div>
+                    <strong>{formatPercent(resourceSnapshot.cpu.utilization_percent)}</strong>
+                    <p>{resourceSnapshot.cpu.logical_processors} logical processors · sampled over 200 ms</p>
+                  </article>
+                  <article className="panel resource-stat">
+                    <div className="metric-card-top"><span>MEMORY IN USE</span><span className="metric-icon metric-icon--violet">▦</span></div>
+                    <strong>{formatPercent(resourceSnapshot.memory.used_percent)}</strong>
+                    <p>{formatBytes(resourceSnapshot.memory.used_bytes)} used of {formatBytes(resourceSnapshot.memory.total_bytes)}</p>
+                    <small>{formatBytes(resourceSnapshot.memory.available_bytes)} available</small>
+                  </article>
+                  <article className="panel resource-stat">
+                    <div className="metric-card-top"><span>SYSTEM DISK</span><span className="metric-icon metric-icon--teal">▤</span></div>
+                    <strong>{resourceSnapshot.disks.length > 0 ? formatPercent(resourceSnapshot.disks[0].used_percent) : "Unavailable"}</strong>
+                    <p>{resourceSnapshot.disks.length > 0 ? `${formatBytes(resourceSnapshot.disks[0].available_bytes)} available` : "No supported volume was reported"}</p>
+                  </article>
+                </div>
+                <div className="resource-detail-grid">
+                  <section className="panel resource-detail-panel">
+                    <div className="panel-heading">
+                      <div><div className="eyebrow">LOCAL STORAGE</div><h2>System volumes</h2></div>
+                      <span className="step-count">{resourceSnapshot.disks.length} reported</span>
+                    </div>
+                    {resourceSnapshot.disks.length === 0 ? <p className="member-empty">Disk usage is not available on this computer.</p> : (
+                      <div className="resource-list">
+                        {resourceSnapshot.disks.map((disk) => (
+                          <div className="resource-list-row" key={disk.mount_point}>
+                            <div className="resource-list-copy">
+                              <strong>{disk.name}</strong>
+                              <span>{disk.mount_point}{disk.filesystem ? ` · ${disk.filesystem}` : ""}</span>
+                            </div>
+                            <div className="resource-list-value">
+                              <strong>{formatPercent(disk.used_percent)} used</strong>
+                              <span>{formatBytes(disk.available_bytes)} available of {formatBytes(disk.total_bytes)}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                  <section className="panel resource-detail-panel">
+                    <div className="panel-heading">
+                      <div><div className="eyebrow">NETWORK ACTIVITY</div><h2>Data counters</h2></div>
+                      <span className="step-count">{resourceSnapshot.network?.available ? `${resourceSnapshot.network.interface_count} interfaces` : "Unavailable"}</span>
+                    </div>
+                    {resourceSnapshot.network?.available ? (
+                      <div className="resource-network-grid">
+                        <div><span>Received since boot</span><strong>{formatBytes(resourceSnapshot.network.received_bytes)}</strong></div>
+                        <div><span>Sent since boot</span><strong>{formatBytes(resourceSnapshot.network.sent_bytes)}</strong></div>
+                      </div>
+                    ) : (
+                      <p className="member-empty">Network byte counters are not supported by this computer's current collector.</p>
+                    )}
+                    <p className="resource-note">These are cumulative operating-system counters, not live transfer speeds.</p>
+                  </section>
+                </div>
+                {resourceSnapshot.warnings.length > 0 && (
+                  <section className="panel resource-warning-panel">
+                    <strong>Some measurements are unavailable</strong>
+                    {resourceSnapshot.warnings.map((warning) => <p key={warning}>{warning}</p>)}
+                  </section>
+                )}
+                <p className="resource-updated">Last updated {new Date(resourceSnapshot.collected_at_utc).toLocaleTimeString()}</p>
+              </>
+            )}
           </div>
         )}
 
