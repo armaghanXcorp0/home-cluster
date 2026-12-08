@@ -32,6 +32,52 @@ struct HostInventory {
     collected_at_utc: String,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+struct CpuStats {
+    utilization_percent: f64,
+    logical_processors: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct MemoryStats {
+    total_bytes: u64,
+    available_bytes: u64,
+    used_bytes: u64,
+    used_percent: f64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct DiskStats {
+    name: String,
+    mount_point: String,
+    filesystem: Option<String>,
+    total_bytes: u64,
+    free_bytes: u64,
+    available_bytes: u64,
+    used_bytes: u64,
+    used_percent: f64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct NetworkStats {
+    available: bool,
+    interface_count: usize,
+    received_bytes: u64,
+    sent_bytes: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct ResourceSnapshot {
+    collected_at_utc: String,
+    cpu: CpuStats,
+    memory: MemoryStats,
+    #[serde(default)]
+    disks: Vec<DiskStats>,
+    network: Option<NetworkStats>,
+    #[serde(default)]
+    warnings: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 struct ClusterMetadata {
     id: String,
@@ -136,6 +182,20 @@ fn agent_inventory() -> Result<HostInventory, String> {
 }
 
 #[tauri::command]
+fn agent_resources() -> Result<ResourceSnapshot, String> {
+    let (client, token) = agent_client_with_timeout(Duration::from_secs(5))?;
+    client
+        .get(format!("{AGENT_BASE_URL}/v1/resources"))
+        .bearer_auth(token)
+        .send()
+        .map_err(|_| "Could not read this computer's resource measurements.".to_string())?
+        .error_for_status()
+        .map_err(|_| "The local agent could not collect resource measurements.".to_string())?
+        .json::<ResourceSnapshot>()
+        .map_err(|_| "The local agent returned an invalid resource snapshot.".to_string())
+}
+
+#[tauri::command]
 fn get_cluster() -> Result<ClusterState, String> {
     let (client, token) = agent_client()?;
     let response = client
@@ -175,7 +235,6 @@ fn create_cluster(name: String) -> Result<ClusterState, String> {
         cluster: response.cluster,
     })
 }
-
 
 fn validate_path_component(value: &str) -> Result<(), String> {
     if value.is_empty()
@@ -247,7 +306,6 @@ fn revoke_pairing_device(device_id: String) -> Result<Value, String> {
     pairing_request(Method::POST, &format!("/v1/pairing/devices/{device_id}/revoke"))
 }
 
-
 #[derive(Debug, Serialize)]
 struct JoinRequest<'a> {
     invitation_json: &'a str,
@@ -300,7 +358,6 @@ fn join_cluster(invitation_json: String, device_name: String) -> Result<Value, S
 fn get_join_status() -> Result<Value, String> {
     join_api_request(Method::GET, "/v1/join/status", None)
 }
-
 
 #[tauri::command]
 fn discover_devices(seconds: Option<u8>) -> Result<Value, String> {
@@ -445,6 +502,7 @@ fn main() {
             ensure_agent_running,
             agent_health,
             agent_inventory,
+            agent_resources,
             get_cluster,
             create_cluster,
             create_pairing_invitation,

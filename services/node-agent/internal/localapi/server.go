@@ -7,19 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/clusterstate"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/discovery"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairtransport"
-	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/discovery"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 )
 
 const (
@@ -35,14 +36,15 @@ type Health struct {
 }
 
 type Server struct {
-	token        string
-	version      string
-	collector    func() (inventory.HostInventory, error)
-	clusterStore *clusterstate.Store
-	pairingMu    sync.Mutex
-	pairing      *pairing.Authority
-	pairingID    string
-	http         *http.Server
+	token             string
+	version           string
+	collector         func() (inventory.HostInventory, error)
+	resourceCollector func(context.Context) (resources.Snapshot, error)
+	clusterStore      *clusterstate.Store
+	pairingMu         sync.Mutex
+	pairing           *pairing.Authority
+	pairingID         string
+	http              *http.Server
 }
 
 func NewServer(token, version string, collector func() (inventory.HostInventory, error)) (*Server, error) {
@@ -54,11 +56,17 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	}
 
 	clusterStore, err := clusterstate.NewForCurrentUser()
-	if err != nil { return nil, fmt.Errorf("initialize local cluster storage: %w", err) }
-	server := &Server{token: token, version: version, collector: collector, clusterStore: clusterStore}
+	if err != nil {
+		return nil, fmt.Errorf("initialize local cluster storage: %w", err)
+	}
+	server := &Server{
+		token: token, version: version, collector: collector,
+		resourceCollector: resources.Collect, clusterStore: clusterStore,
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/health", server.handleHealth)
 	mux.HandleFunc("/v1/inventory", server.handleInventory)
+	mux.HandleFunc("/v1/resources", server.handleResources)
 	mux.HandleFunc("/v1/cluster", server.handleCluster)
 	mux.HandleFunc("/v1/pairing/", server.handlePairing)
 	mux.HandleFunc("/v1/join", server.handleJoin)
@@ -136,48 +144,83 @@ func isLoopbackRequest(remoteAddress string) bool {
 }
 
 func (s *Server) handleDiscovery(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	seconds := 4
 	if raw := r.URL.Query().Get("seconds"); raw != "" {
 		value, err := strconv.Atoi(raw)
-		if err != nil || value < 1 || value > 10 { http.Error(w, "discovery seconds must be between 1 and 10", http.StatusBadRequest); return }
+		if err != nil || value < 1 || value > 10 {
+			http.Error(w, "discovery seconds must be between 1 and 10", http.StatusBadRequest)
+			return
+		}
 		seconds = value
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(seconds+1)*time.Second)
 	defer cancel()
 	candidates, err := discovery.Browse(ctx, time.Duration(seconds)*time.Second)
-	if err != nil { http.Error(w, "LAN discovery could not be started", http.StatusServiceUnavailable); return }
+	if err != nil {
+		http.Error(w, "LAN discovery could not be started", http.StatusServiceUnavailable)
+		return
+	}
 	writeJSON(w, map[string]any{"candidates": candidates, "scanned_at_utc": time.Now().UTC()})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	writeJSON(w, Health{
-		Status:        "ok",
-		Protocol:      Protocol,
-		AgentVersion:  s.version,
-		ServerTimeUTC: time.Now().UTC(),
+		Status: "ok", Protocol: Protocol,
+		AgentVersion: s.version, ServerTimeUTC: time.Now().UTC(),
 	})
 }
 
 func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/v1/cluster" { http.NotFound(w, r); return }
+	if r.URL.Path != "/v1/cluster" {
+		http.NotFound(w, r)
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		cluster, err := s.clusterStore.Load()
-		if errors.Is(err, os.ErrNotExist) { writeJSON(w, map[string]any{"configured": false}); return }
-		if err != nil { http.Error(w, "cluster state is unavailable", http.StatusInternalServerError); return }
+		if errors.Is(err, os.ErrNotExist) {
+			writeJSON(w, map[string]any{"configured": false})
+			return
+		}
+		if err != nil {
+			http.Error(w, "cluster state is unavailable", http.StatusInternalServerError)
+			return
+		}
 		writeJSON(w, map[string]any{"configured": true, "cluster": cluster})
 	case http.MethodPost:
-		var request struct { Name string `json:"name"` }
+		var request struct {
+			Name string `json:"name"`
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 2048)
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&request); err != nil { http.Error(w, "invalid cluster setup request", http.StatusBadRequest); return }
-		if err := decoder.Decode(&struct{}{}); err != io.EOF { http.Error(w, "request must contain one JSON object", http.StatusBadRequest); return }
+		if err := decoder.Decode(&request); err != nil {
+			http.Error(w, "invalid cluster setup request", http.StatusBadRequest)
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			http.Error(w, "request must contain one JSON object", http.StatusBadRequest)
+			return
+		}
 		cluster, err := s.clusterStore.Create(request.Name)
-		if errors.Is(err, clusterstate.ErrAlreadyCreated) { http.Error(w, "a cluster is already configured on this computer", http.StatusConflict); return }
-		if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+		if errors.Is(err, clusterstate.ErrAlreadyCreated) {
+			http.Error(w, "a cluster is already configured on this computer", http.StatusConflict)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		writeJSON(w, map[string]any{"configured": true, "cluster": cluster})
 	default:
 		w.Header().Set("Allow", "GET, POST")
@@ -185,15 +228,36 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleResources returns live measurements for this computer only. It remains
+// behind the authenticated loopback API; this endpoint is not a LAN peer API.
+func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	snapshot, err := s.resourceCollector(r.Context())
+	if err != nil {
+		http.Error(w, "resource measurements are temporarily unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	writeJSON(w, snapshot)
+}
 
 func (s *Server) PairingAuthority() (*pairing.Authority, error) {
 	cluster, err := s.clusterStore.Load()
-	if err != nil { return nil, errors.New("create a cluster on this computer before configuring device pairing") }
+	if err != nil {
+		return nil, errors.New("create a cluster on this computer before configuring device pairing")
+	}
 	s.pairingMu.Lock()
 	defer s.pairingMu.Unlock()
-	if s.pairing != nil && s.pairingID == cluster.ID { return s.pairing, nil }
+	if s.pairing != nil && s.pairingID == cluster.ID {
+		return s.pairing, nil
+	}
 	authority, err := pairing.LoadAuthority(cluster.ID, s.clusterStore.AuthorityKeyPath())
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	s.pairing = authority
 	s.pairingID = cluster.ID
 	return s.pairing, nil
@@ -204,7 +268,10 @@ func (s *Server) PairingAuthority() (*pairing.Authority, error) {
 // local owner API on a LAN interface.
 func (s *Server) handlePairing(w http.ResponseWriter, r *http.Request) {
 	authority, err := s.PairingAuthority()
-	if err != nil { http.Error(w, err.Error(), http.StatusConflict); return }
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if len(parts) < 3 || parts[0] != "v1" || parts[1] != "pairing" {
 		http.NotFound(w, r)
@@ -213,13 +280,24 @@ func (s *Server) handlePairing(w http.ResponseWriter, r *http.Request) {
 
 	if len(parts) == 3 && parts[2] == "invitations" && r.Method == http.MethodPost {
 		hostname, hostErr := os.Hostname()
-		if hostErr != nil { http.Error(w, "could not resolve this computer name", http.StatusInternalServerError); return }
+		if hostErr != nil {
+			http.Error(w, "could not resolve this computer name", http.StatusInternalServerError)
+			return
+		}
 		hostname = strings.TrimSuffix(strings.TrimSpace(hostname), ".")
-		if !strings.HasSuffix(strings.ToLower(hostname), ".local") { hostname += ".local" }
+		if !strings.HasSuffix(strings.ToLower(hostname), ".local") {
+			hostname += ".local"
+		}
 		addresses, addressErr := pairtransport.PrivateLANAddresses()
-		if addressErr != nil { http.Error(w, "no private LAN address is available", http.StatusServiceUnavailable); return }
+		if addressErr != nil {
+			http.Error(w, "no private LAN address is available", http.StatusServiceUnavailable)
+			return
+		}
 		invitation, err := authority.CreateInvitationWithEndpoints(hostname, addresses, 38292)
-		if err != nil { http.Error(w, "could not create a pairing invitation", http.StatusInternalServerError); return }
+		if err != nil {
+			http.Error(w, "could not create a pairing invitation", http.StatusInternalServerError)
+			return
+		}
 		writeJSON(w, invitation)
 		return
 	}
@@ -235,52 +313,83 @@ func (s *Server) handlePairing(w http.ResponseWriter, r *http.Request) {
 		requestID := parts[3]
 		if parts[4] == "approve" && r.Method == http.MethodPost {
 			certificate, err := authority.ApprovePending(requestID)
-			if err != nil { http.Error(w, err.Error(), http.StatusConflict); return }
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
 			writeJSON(w, certificate)
 			return
 		}
 		if parts[4] == "reject" && r.Method == http.MethodPost {
-			if err := authority.RejectPending(requestID); err != nil { http.Error(w, err.Error(), http.StatusConflict); return }
+			if err := authority.RejectPending(requestID); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 	}
 	if len(parts) == 5 && parts[2] == "devices" && parts[4] == "revoke" && r.Method == http.MethodPost {
-		if err := authority.RevokeDevice(parts[3]); err != nil { http.Error(w, err.Error(), http.StatusConflict); return }
+		if err := authority.RevokeDevice(parts[3]); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	http.NotFound(w, r)
 }
 
-
 func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost { w.Header().Set("Allow", http.MethodPost); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 20<<10)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	var request struct {
 		InvitationJSON string `json:"invitation_json"`
-		DeviceName string `json:"device_name"`
+		DeviceName     string `json:"device_name"`
 	}
-	if err := decoder.Decode(&request); err != nil { http.Error(w, "invalid join request", http.StatusBadRequest); return }
-	if err := decoder.Decode(&struct{}{}); err != io.EOF { http.Error(w, "request must contain one JSON object", http.StatusBadRequest); return }
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid join request", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "request must contain one JSON object", http.StatusBadRequest)
+		return
+	}
 	result, err := pairtransport.StartJoin(r.Context(), request.InvitationJSON, request.DeviceName)
-	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w, result)
 }
 
-
 func (s *Server) handleControllerHealth(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	result, err := pairtransport.CheckControllerConnection(r.Context())
-	if err != nil { http.Error(w, err.Error(), http.StatusServiceUnavailable); return }
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	writeJSON(w, result)
 }
 
 func (s *Server) handleJoinStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	result, err := pairtransport.CheckJoin(r.Context())
 	if err != nil {
 		if member, memberErr := pairtransport.LoadMembershipStatus(); memberErr == nil {
@@ -294,7 +403,11 @@ func (s *Server) handleJoinStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleInventory(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet { w.Header().Set("Allow", http.MethodGet); http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	host, err := s.collector()
 	if err != nil {
 		http.Error(w, "inventory is temporarily unavailable", http.StatusServiceUnavailable)
