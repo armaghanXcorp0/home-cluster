@@ -1,42 +1,71 @@
 package resources
 
 import (
-	"testing"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
 	"time"
 )
 
-func validSnapshotForValidation() Snapshot {
-	return Snapshot{
-		CollectedAtUTC: time.Now().UTC(),
-		CPU: CPUStats{UtilizationPercent: 20, LogicalProcessors: 4},
-		Memory: MemoryStats{TotalBytes: 1000, AvailableBytes: 400, UsedBytes: 600, UsedPercent: 60},
-		Disks: []DiskStats{{Name: "System", MountPoint: "/", TotalBytes: 2000, FreeBytes: 1000, AvailableBytes: 900, UsedBytes: 1000, UsedPercent: 50}},
-		Network: &NetworkStats{Available: true, InterfaceCount: 1, ReceivedBytes: 100, SentBytes: 200},
+// ValidateSnapshotValues validates arithmetic and bounds without applying a
+// freshness window. It is also used when loading persisted member reports.
+func ValidateSnapshotValues(snapshot Snapshot) error {
+	if snapshot.CollectedAtUTC.IsZero() {
+		return errors.New("collection timestamp is missing")
 	}
+	if !finitePercent(snapshot.CPU.UtilizationPercent) || snapshot.CPU.LogicalProcessors < 1 || snapshot.CPU.LogicalProcessors > 512 {
+		return errors.New("CPU measurements are outside supported bounds")
+	}
+	if snapshot.Memory.TotalBytes == 0 || snapshot.Memory.AvailableBytes > snapshot.Memory.TotalBytes || snapshot.Memory.UsedBytes > snapshot.Memory.TotalBytes {
+		return errors.New("memory measurements are inconsistent")
+	}
+	if snapshot.Memory.UsedBytes != snapshot.Memory.TotalBytes-snapshot.Memory.AvailableBytes || !finitePercent(snapshot.Memory.UsedPercent) {
+		return errors.New("memory usage does not match the reported available memory")
+	}
+	if len(snapshot.Disks) > 32 {
+		return errors.New("too many disk volumes were reported")
+	}
+	for _, disk := range snapshot.Disks {
+		if strings.TrimSpace(disk.Name) == "" || len(disk.Name) > 128 || len(disk.MountPoint) > 256 {
+			return errors.New("disk identity is missing or too long")
+		}
+		if disk.TotalBytes == 0 || disk.FreeBytes > disk.TotalBytes || disk.AvailableBytes > disk.TotalBytes || disk.UsedBytes > disk.TotalBytes {
+			return fmt.Errorf("disk %q capacity values are inconsistent", disk.Name)
+		}
+		if disk.UsedBytes != disk.TotalBytes-disk.FreeBytes || !finitePercent(disk.UsedPercent) {
+			return fmt.Errorf("disk %q usage does not match its capacity values", disk.Name)
+		}
+	}
+	if snapshot.Network != nil && (snapshot.Network.InterfaceCount < 0 || snapshot.Network.InterfaceCount > 128) {
+		return errors.New("network interface count is outside supported bounds")
+	}
+	if len(snapshot.Warnings) > 16 {
+		return errors.New("too many resource warning messages")
+	}
+	for _, warning := range snapshot.Warnings {
+		if len(warning) > 512 {
+			return errors.New("resource warning message is too long")
+		}
+	}
+	return nil
 }
 
-func TestValidateSnapshotRejectsStaleAndInvalidValues(t *testing.T) {
-	now := time.Now().UTC()
-	valid := validSnapshotForValidation()
-	if err := ValidateSnapshot(valid, now); err != nil { t.Fatalf("valid report rejected: %v", err) }
-	stale := valid
-	stale.CollectedAtUTC = now.Add(-4 * time.Minute)
-	if err := ValidateSnapshot(stale, now); err == nil { t.Fatal("stale report was accepted") }
-	invalidCPU := valid
-	invalidCPU.CPU.UtilizationPercent = 101
-	if err := ValidateSnapshot(invalidCPU, now); err == nil { t.Fatal("invalid CPU percentage was accepted") }
-	invalidMemory := valid
-	invalidMemory.Memory.AvailableBytes = invalidMemory.Memory.TotalBytes + 1
-	if err := ValidateSnapshot(invalidMemory, now); err == nil { t.Fatal("invalid memory arithmetic was accepted") }
-	future := valid
-	future.CollectedAtUTC = now.Add(2 * time.Minute)
-	if err := ValidateSnapshot(future, now); err == nil { t.Fatal("future report was accepted") }
-}
-
-func TestValidateSnapshotValuesAllowsHistoricalButValidReport(t *testing.T) {
-	snapshot := validSnapshotForValidation()
-	snapshot.CollectedAtUTC = time.Now().UTC().Add(-24 * time.Hour)
+// ValidateSnapshot rejects stale and future reports before they are persisted
+// and shown as current member telemetry.
+func ValidateSnapshot(snapshot Snapshot, now time.Time) error {
 	if err := ValidateSnapshotValues(snapshot); err != nil {
-		t.Fatalf("valid historical snapshot should remain loadable: %v", err)
+		return err
 	}
+	if snapshot.CollectedAtUTC.After(now.Add(time.Minute)) {
+		return errors.New("collection timestamp is too far in the future")
+	}
+	if now.Sub(snapshot.CollectedAtUTC) > 3*time.Minute {
+		return errors.New("resource report is stale")
+	}
+	return nil
+}
+
+func finitePercent(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= 100
 }
