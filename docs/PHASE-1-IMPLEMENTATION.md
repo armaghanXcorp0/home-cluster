@@ -24,20 +24,17 @@
 - [x] Optional per-user OS sign-in startup setting in the overview; off by default.
 - [x] Windows NTFS owner/DACL validation for the config directory, agent token, cluster metadata and authority private key.
 - [x] Windows ACL allowlist tests and a dedicated Windows node-agent CI job.
+- [x] Local CPU, memory and system-volume telemetry; Linux cumulative network byte counters.
+- [x] Resource-sharing opt-in, disabled by default, stored with the joining device's protected membership state.
+- [x] Approved members can report fresh resource snapshots over their TLS client-certificate connection.
+- [x] Controller validates member identity/report bounds, stores the latest snapshot and removes it on revocation.
+- [x] Dashboard shows per-member resource reports separately; it does not sum or pool compute.
 
-## Latest verified installer baseline
+## Automated verification
 
-GitHub Actions run [48089197591](https://github.com/armaghanXcorp0/home-cluster/actions/runs/48089197591), for commit `0b8ba07c2f1128d7968d6d86c850a40848c53a0d`, completed successfully:
+Run [48107750484](https://github.com/armaghanXcorp0/home-cluster/actions/runs/48107750484) is the CI run for the resource-sharing revision. Its latest job results still need to be checked before marking this source verified. Later commits on this branch may have triggered a newer run; use the branch's latest run rather than relying only on this ID.
 
-- [x] Linux Go race tests, vet and agent build.
-- [x] Windows node-agent tests, ACL tests, vet and agent build.
-- [x] Desktop TypeScript/Vite build.
-- [x] Linux DEB installer packaging.
-- [x] Windows MSI installer packaging.
-- [x] Linux DEB inspected: the package contains `usr/bin/homecluster-desktop` and `usr/lib/HomeCluster/binaries/homecluster-agent`.
-- [x] Linux and Windows installer artifacts were generated from that build.
-
-Resource telemetry was added after this verified baseline. Its Go, frontend and installer checks are pending the CI run for the current branch head.
+The earlier installer baseline [48089197591](https://github.com/armaghanXcorp0/home-cluster/actions/runs/48089197591) passed Go tests, Windows ACL tests, frontend build, Linux DEB packaging and Windows MSI packaging. That build preceded resource telemetry and member sharing, so it does not verify the current source revision.
 
 ## Physical acceptance required
 
@@ -47,19 +44,20 @@ Resource telemetry was added after this verified baseline. Its Go, frontend and 
 - [ ] Join over .local hostname and private IP fallback.
 - [ ] Owner approval and certificate issuance.
 - [ ] Reboot controller/member and validate heartbeat reconnect.
-- [ ] Revoke a member and verify the next mTLS heartbeat is rejected.
+- [ ] Revoke a member and verify the next mTLS heartbeat/report is rejected and its saved report disappears.
 - [ ] Test with Wi-Fi client isolation, VLAN/subnet separation and firewall rules.
 - [ ] Verify agent startup and desktop-close persistence on real Linux and Windows devices.
 - [ ] Verify optional sign-in startup ON/OFF on both operating systems.
 - [ ] Confirm Windows ACL validation with a real end-user installation.
 - [ ] Verify local CPU/RAM/disk readings against OS tools on Linux and Windows.
 - [ ] Verify Linux network byte counters against OS tools.
+- [ ] Verify opt-in/opt-out, periodic report freshness, controller display and revocation with two real devices.
 
 ## Not included in Phase 1
 
-- [ ] General authenticated peer-to-peer RPC for resource/storage data.
-- [ ] Cluster-wide resource aggregation and resource reservation.
-- [ ] CPU/RAM/GPU workload limits or enforcement.
+- [ ] General authenticated peer-to-peer RPC for arbitrary resources/storage.
+- [ ] Cluster-wide resource aggregation into one combined total.
+- [ ] CPU/RAM/GPU workload limits, reservations or enforcement.
 - [ ] GPU and hardware sensor inventory/telemetry.
 - [ ] Shared storage/file transfer.
 - [ ] Distributed workload execution and scheduling.

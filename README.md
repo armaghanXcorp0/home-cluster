@@ -6,15 +6,15 @@ A local-first desktop application for connecting and coordinating computers on a
 
 ## Project status
 
-Phase 1 foundation includes a Tauri 2 + React desktop app, bundled Go node agent, authenticated loopback API, mDNS/DNS-SD discovery, persisted cluster authority, one-time signed LAN invitations, owner approval/rejection, signed membership certificates, revocation, and authenticated controller heartbeats.
+The Phase 1 foundation includes a Tauri 2 + React desktop app, bundled Go node agent, authenticated loopback API, mDNS/DNS-SD discovery, persisted cluster authority, single-use signed LAN invitations, owner approval/rejection, signed membership certificates, revocation, and authenticated controller heartbeats.
 
 The Linux DEB and Windows MSI installers package the matching native node agent. End users do not need to install Go or build the agent manually. On desktop launch, the app starts the bundled agent when it is not already running. The overview has an optional **Start HomeCluster when I sign in** setting for the current user; it is off by default.
 
-The Resources screen now displays real measurements for the local computer: CPU utilization, physical memory usage and the system volume. Linux also reports cumulative network byte counters. Windows currently marks network counters unavailable rather than showing estimated values. Resource readings are local to the computer being viewed; they are not yet gathered from or combined across cluster members.
+The Resources screen displays real local CPU, memory and system-volume measurements. Linux also reports cumulative network byte counters; Windows currently marks network counters unavailable. A joined computer may explicitly opt in to share resource snapshots with the cluster owner. This setting is off by default on every joining computer. Opted-in reports are sent every 30 seconds over the member's TLS client-certificate connection and are shown separately per computer in the controller's Resources screen. They are not combined, pooled or treated as reserved compute capacity.
 
-The last verified CI baseline is GitHub Actions run [48089197591](https://github.com/armaghanXcorp0/home-cluster/actions/runs/48089197591) for commit `0b8ba07` (five build/test jobs successful, both installers generated). The subsequent resource-telemetry changes require their own CI run before they can be called verified.
+The telemetry changes are in the current feature branch and their latest CI run is being checked. Do not consider this branch build-verified until the current Linux and Windows tests and installer jobs complete successfully.
 
-Physical two-computer acceptance testing, real-device confirmation of Windows NTFS ACL behavior, sign-in startup behavior, and reconnect/firewall edge cases remain to be completed before calling the LAN milestone production-ready.
+Physical two-computer acceptance testing, real-device confirmation of Windows NTFS ACL behavior, sign-in startup behavior, and reconnect/firewall edge cases remain before calling the LAN milestone production-ready.
 
 Not implemented: shared storage/file transfer, CPU/GPU pooling, resource scheduling/enforcement, distributed workload execution, arbitrary remote shell, storage replication, and controller failover. No fake device metrics are displayed.
 
@@ -24,7 +24,7 @@ Not implemented: shared storage/file transfer, CPU/GPU pooling, resource schedul
 - `services/node-agent` — Go node agent.
 - `docs/PHASE-0-ARCHITECTURE.md` — Architecture baseline.
 - `docs/PHASE-1-IMPLEMENTATION.md` — Phase 1 status and physical acceptance checks.
-- `docs/RESOURCE-TELEMETRY.md` — Local telemetry coverage and limitations.
+- `docs/RESOURCE-TELEMETRY.md` — Local and opt-in member telemetry coverage and limitations.
 - `docs/LAN-PAIRING-QUICKSTART.md` — LAN discovery, invitation, approval and reconnect.
 - `docs/AGENT-SERVICE.md` — Bundled agent and optional service lifecycle.
 - `docs/DEVELOPMENT-SETUP.md` — Developer prerequisites.
@@ -54,6 +54,8 @@ The local API binds only to `127.0.0.1:38291` and requires the generated per-use
 - Discovery never grants trust or cluster access.
 - Membership requires explicit approval and secure pairing.
 - The local resource endpoint is protected by the loopback bearer token; it is not exposed as a LAN telemetry API.
+- A member sends resource readings only after its user explicitly opts in.
+- Resource reports use approved membership certificates; they do not enable remote control or file access.
 - No unrestricted remote shell.
 - Only explicitly selected folders may be shared in a future storage milestone.
 - No automatic disk formatting or repartitioning.

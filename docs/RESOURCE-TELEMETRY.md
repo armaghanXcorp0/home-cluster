@@ -2,9 +2,11 @@
 
 ## Scope
 
-The Resources screen displays live measurements from the computer where the HomeCluster desktop app is open. It refreshes every five seconds. The local agent samples CPU use over a 200 ms window and reads memory and disk counters from the operating system.
+The Resources screen displays real measurements from the computer where the HomeCluster desktop app is open. It refreshes every five seconds. The local agent samples CPU use over a 200 ms window and reads memory and system-volume counters from the operating system.
 
-This is **per-computer visibility only**. The current membership protocol does not yet distribute resource snapshots from other members, so the UI must not present these values as a combined cluster total.
+A joined computer can separately choose to share its resource snapshot with the cluster owner. Sharing is **off by default** on every joining computer and can be enabled or disabled from that computer's Resources screen. No resource data is sent while this setting is off.
+
+The controller shows each reporting computer separately, with its latest report time and stale status. Readings are not added together, pooled or shown as available cluster capacity.
 
 ## Platform coverage
 
@@ -20,25 +22,39 @@ This is **per-computer visibility only**. The current membership protocol does n
 
 Unavailable readings are shown as unavailable; they are not replaced with zero or estimates. If optional disk or network collection fails, the endpoint returns the other valid measurements with a warning.
 
-## API and security
+## Sharing and reporting
+
+- Preference endpoint on the joining computer: `GET/POST http://127.0.0.1:38291/v1/resources/sharing`.
+- The preference is stored in the joining computer's protected membership file and defaults to `false`.
+- When enabled, the member agent collects a snapshot after successful controller heartbeat checks and reports it roughly every 30 seconds.
+- Reports travel over TLS using the member's client certificate. The controller checks the member certificate against the cluster authority and rejects unknown, expired or revoked membership.
+- The controller validates percentage ranges, memory/disk arithmetic, message sizes and report timestamps before storing a report.
+- Reports more than three minutes old or more than one minute in the future are rejected. The UI marks a stored report stale after 90 seconds without an update.
+- Revoking a member removes its stored resource snapshot.
+- The controller stores only the latest snapshot for each active member; no history/analytics pipeline is implemented.
+
+Sharing consists only of CPU, memory, system-volume and supported network counters. It does not enable remote desktop, remote shell, reading folders, file transfer, process inspection or hardware control.
+
+## Local API and security
 
 - Local endpoint: `GET http://127.0.0.1:38291/v1/resources`.
-- Authentication: the same high-entropy per-user bearer token used by the other desktop-to-agent APIs.
-- Network exposure: loopback only. The endpoint is not registered on the LAN TLS enrollment listener.
-- The Tauri Rust host reads the token and calls the API; React does not receive the token.
-- The response includes an UTC collection timestamp and platform warnings.
+- Local preference endpoint: `GET/POST http://127.0.0.1:38291/v1/resources/sharing`.
+- Both are protected by the same high-entropy per-user bearer token as the other desktop-to-agent APIs.
+- The local agent API is loopback only. It is not the LAN peer transport.
+- The Tauri Rust host reads the local token and calls the API; React does not receive the token.
+- Member reports use the separate private-LAN TLS endpoint and approved client certificates.
 
 ## What these values do not mean
 
 - CPU and RAM are not merged across computers.
 - No cluster-wide total is calculated.
-- No resource limit or reservation is enforced.
+- No resource limit, reservation or scheduling policy is enforced.
 - No GPU capability or workload compatibility is inferred.
 - Network values are cumulative byte counters, not live transfer speeds.
 - A system-volume reading does not mean the volume is shared with another computer.
 
-## Tests
+## Tests and remaining validation
 
-The node-agent resource package validates CPU utilization bounds, physical memory arithmetic, disk capacity arithmetic, timestamps and cancelled contexts. The loopback API test confirms that the endpoint requires the local token and returns host measurements. Linux and Windows CI jobs run the same package tests.
+The node-agent resource package validates CPU utilization bounds, physical memory arithmetic, disk capacity arithmetic, timestamp freshness and cancelled contexts. Loopback API tests check authentication and the sharing opt-in state. Pair-transport tests check an approved member's report, a missing certificate and revocation cleanup. Linux and Windows CI jobs run the relevant packages.
 
-The test suite is an automated code check. Physical validation against the OS resource monitors remains required on supported Pop!_OS and Windows hardware.
+The current resource-sharing implementation still requires a fully green CI build and physical cross-computer testing. Validate local readings against the OS resource monitor on supported Pop!_OS and Windows hardware and confirm opt-in, opt-out, reconnect and revocation behavior with two real computers.
