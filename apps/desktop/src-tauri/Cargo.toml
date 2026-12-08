@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "HomeCluster desktop application"
 authors = ["HomeCluster contributors"]
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.90"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -14,3 +14,4 @@ tauri = { version = "2", features = [] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tauri-plugin-autostart = "2.7"
