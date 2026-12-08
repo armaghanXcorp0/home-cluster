@@ -130,7 +130,7 @@ func readSystemDisk() (DiskStats, error) {
 	if drive == "" {
 		drive = "C:"
 	}
-	root := strings.TrimRight(drive, "\/") + "\"
+	root := strings.TrimRight(drive, `\/`) + `\`
 	path, err := syscall.UTF16PtrFromString(root)
 	if err != nil {
 		return DiskStats{}, err

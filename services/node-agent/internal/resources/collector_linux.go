@@ -190,8 +190,7 @@ func readNetworkCounters() (NetworkStats, error) {
 
 	var stats NetworkStats
 	stats.Available = true
-	for _, line := range strings.Split(string(content), "
-")[2:] {
+	for _, line := range strings.Split(string(content), "\n")[2:] {
 		name, rawCounters, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
