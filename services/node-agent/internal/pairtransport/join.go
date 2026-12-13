@@ -373,7 +373,7 @@ func RunControllerWorkerOnce(ctx context.Context, authority *pairing.Authority) 
 	if err := workload.ValidatePolicy(policy, snapshot.CPU.LogicalProcessors, snapshot.Memory.AvailableBytes); err != nil {
 		return fmt.Errorf("controller capacity no longer meets its compute policy: %w", err)
 	}
-	task, err := authority.ClaimWorkloadTask(pairing.ControllerWorkerID, workload.ClaimRequest{
+	task, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{
 		CPUWorkers: policy.CPUWorkers,
 		MemoryLimitBytes: policy.MemoryLimitBytes,
 	})
@@ -388,7 +388,7 @@ func RunControllerWorkerOnce(ctx context.Context, authority *pairing.Authority) 
 	if runErr != nil {
 		completion.Error = runErr.Error()
 	}
-	return authority.CompleteWorkloadTask(pairing.ControllerWorkerID, task.ID, completion)
+	return authority.CompleteControllerWorkloadTask(task.ID, completion)
 }
 
 func ReportResourcesToController(ctx context.Context) error {
