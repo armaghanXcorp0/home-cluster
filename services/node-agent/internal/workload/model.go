@@ -1,6 +1,7 @@
 package workload
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"runtime"
 	"sync"
@@ -109,8 +111,13 @@ func ValidatePayload(kind string, payload json.RawMessage) error {
 	switch kind {
 	case KindMatrixMultiply:
 		var input MatrixMultiplyPayload
-		if err := json.Unmarshal(payload, &input); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(payload))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil {
 			return errors.New("matrix workload payload is invalid")
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			return errors.New("matrix workload payload must contain one JSON object")
 		}
 		if input.Size < 8 || input.Size > MaxMatrixSize {
 			return fmt.Errorf("matrix size must be between 8 and %d", MaxMatrixSize)
