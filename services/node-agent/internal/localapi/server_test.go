@@ -1,7 +1,10 @@
 package localapi
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +13,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/artifactstore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/clusterstate"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
@@ -273,3 +277,80 @@ func TestLocalWorkloadAPIEnqueuesDistributedMatrixRowShards(t *testing.T) {
 	if nextRow != 24 { t.Fatalf("shards cover rows 0..%d, expected 0..24", nextRow) }
 }
 
+
+
+func TestLocalArtifactAPIStagesAndVerifiesRawChunks(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("e", 64)
+	server, err := NewServer(token, "test", func() (inventory.HostInventory, error) {
+		return inventory.HostInventory{Hostname: "artifact-host"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("HomeCluster artifact bytes with a deterministic digest.")
+	fullHash := sha256.Sum256(data)
+	chunkHash := sha256.Sum256(data)
+	manifest := artifactstore.ManifestRequest{
+		SHA256: hex.EncodeToString(fullHash[:]),
+		Name: "dataset.bin",
+		Kind: artifactstore.KindDataset,
+		Visibility: artifactstore.VisibilityCluster,
+		SizeBytes: int64(len(data)),
+		ChunkSHA256: []string{hex.EncodeToString(chunkHash[:])},
+	}
+	manifestBody, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path string, body []byte, authorized bool) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:50000"
+		if authorized {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		recorder := httptest.NewRecorder()
+		server.http.Handler.ServeHTTP(recorder, req)
+		return recorder
+	}
+
+	unauthorized := request(http.MethodGet, "/v1/artifacts", nil, false)
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized artifact list status = %d", unauthorized.Code)
+	}
+	created := request(http.MethodPost, "/v1/artifacts", manifestBody, true)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create artifact status = %d, body=%s", created.Code, created.Body.String())
+	}
+	uploaded := request(http.MethodPost, "/v1/artifacts/"+manifest.SHA256+"/chunks/0", data, true)
+	if uploaded.Code != http.StatusNoContent {
+		t.Fatalf("upload raw chunk status = %d, body=%s", uploaded.Code, uploaded.Body.String())
+	}
+	finalized := request(http.MethodPost, "/v1/artifacts/"+manifest.SHA256+"/complete", nil, true)
+	if finalized.Code != http.StatusOK {
+		t.Fatalf("finalize artifact status = %d, body=%s", finalized.Code, finalized.Body.String())
+	}
+	var complete artifactstore.Manifest
+	if err := json.Unmarshal(finalized.Body.Bytes(), &complete); err != nil || !complete.Complete {
+		t.Fatalf("finalized artifact manifest is invalid: %+v, %v", complete, err)
+	}
+	listed := request(http.MethodGet, "/v1/artifacts", nil, true)
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list artifacts status = %d, body=%s", listed.Code, listed.Body.String())
+	}
+	var result struct {
+		Artifacts []artifactstore.Manifest `json:"artifacts"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &result); err != nil || len(result.Artifacts) != 1 || result.Artifacts[0].SHA256 != manifest.SHA256 {
+		t.Fatalf("local artifact list = %+v, %v", result, err)
+	}
+	downloaded := request(http.MethodGet, "/v1/artifacts/"+manifest.SHA256+"/chunks/0", nil, true)
+	if downloaded.Code != http.StatusOK || !bytes.Equal(downloaded.Body.Bytes(), data) {
+		t.Fatalf("download local chunk status=%d body=%q", downloaded.Code, downloaded.Body.Bytes())
+	}
+	deleted := request(http.MethodPost, "/v1/artifacts/"+manifest.SHA256+"/delete", nil, true)
+	if deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete artifact status = %d, body=%s", deleted.Code, deleted.Body.String())
+	}
+}
