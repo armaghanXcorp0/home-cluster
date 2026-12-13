@@ -481,7 +481,10 @@ func (a *Authority) RevokeDevice(deviceID string) error {
 			previousTasks[id] = task
 			task.AssignedDeviceID = ""
 			task.LeaseExpiresAt = time.Time{}
-			if task.Attempts >= workload.MaxAttempts {
+			if task.Status == workload.StatusCancelRequested {
+				task.Status = workload.StatusCancelled
+				task.Error = ""
+			} else if task.Attempts >= workload.MaxAttempts {
 				task.Status = workload.StatusFailed
 				task.Error = "worker membership was revoked after maximum attempts"
 			} else {
@@ -572,19 +575,31 @@ func (a *Authority) CreateWorkloadTask(kind string, payload json.RawMessage) (wo
 	if active >= 256 {
 		return workload.Task{}, errors.New("the cluster workload queue is full")
 	}
+	pruned := make(map[string]workload.Task)
 	if len(a.workloadTasks) >= workload.MaxTaskHistory {
-		for id, item := range a.workloadTasks {
+		terminal := make([]workload.Task, 0, len(a.workloadTasks))
+		for _, item := range a.workloadTasks {
 			if item.Status == workload.StatusCompleted || item.Status == workload.StatusFailed || item.Status == workload.StatusCancelled {
-				delete(a.workloadTasks, id)
+				terminal = append(terminal, item)
 			}
 		}
+		sort.Slice(terminal, func(i, j int) bool {
+			return terminal[i].CreatedAtUTC.Before(terminal[j].CreatedAtUTC)
+		})
+		for _, item := range terminal {
+			if len(a.workloadTasks) < workload.MaxTaskHistory { break }
+			pruned[item.ID] = item
+			delete(a.workloadTasks, item.ID)
+		}
 		if len(a.workloadTasks) >= workload.MaxTaskHistory {
-			return workload.Task{}, errors.New("workload history is full; remove old completed tasks first")
+			for id, previous := range pruned { a.workloadTasks[id] = previous }
+			return workload.Task{}, errors.New("workload history is full because every saved task is still active")
 		}
 	}
 	a.workloadTasks[task.ID] = task
 	if err := a.saveLocked(); err != nil {
 		delete(a.workloadTasks, task.ID)
+		for id, previous := range pruned { a.workloadTasks[id] = previous }
 		return workload.Task{}, fmt.Errorf("persist workload task: %w", err)
 	}
 	return task, nil
@@ -625,9 +640,11 @@ func (a *Authority) CancelWorkloadTask(taskID string) error {
 	default:
 		return errors.New("a completed workload task cannot be cancelled")
 	}
+	previous := a.workloadTasks[taskID]
 	task.UpdatedAtUTC = a.now().UTC()
 	a.workloadTasks[taskID] = task
 	if err := a.saveLocked(); err != nil {
+		a.workloadTasks[taskID] = previous
 		return fmt.Errorf("persist workload cancellation: %w", err)
 	}
 	return nil
@@ -647,11 +664,14 @@ func (a *Authority) ClaimWorkloadTask(deviceID string, capacity workload.ClaimRe
 	previous := make(map[string]workload.Task)
 	changed := false
 	for id, item := range a.workloadTasks {
-		if item.Status == workload.StatusRunning && !item.LeaseExpiresAt.IsZero() && !item.LeaseExpiresAt.After(now) {
+		if (item.Status == workload.StatusRunning || item.Status == workload.StatusCancelRequested) && !item.LeaseExpiresAt.IsZero() && !item.LeaseExpiresAt.After(now) {
 			previous[id] = item
 			item.AssignedDeviceID = ""
 			item.LeaseExpiresAt = time.Time{}
-			if item.Attempts >= workload.MaxAttempts {
+			if item.Status == workload.StatusCancelRequested {
+				item.Status = workload.StatusCancelled
+				item.Error = ""
+			} else if item.Attempts >= workload.MaxAttempts {
 				item.Status = workload.StatusFailed
 				item.Error = "worker lease expired after maximum attempts"
 			} else {
