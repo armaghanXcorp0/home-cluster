@@ -542,12 +542,12 @@ func (s *Server) handleTrainingStep(w http.ResponseWriter, r *http.Request) {
 		Step uint64 `json:"step"`
 		Seed int64 `json:"seed"`
 		WorldSize int `json:"world_size"`
-		Tokens []byte `json:"tokens"`
+		Text string `json:"text"`
 	}
 	if err:=decoder.Decode(&request); err!=nil { http.Error(w,"invalid training step request",http.StatusBadRequest); return }
 	if err:=decoder.Decode(&struct{}{}); err!=io.EOF { http.Error(w,"training request must contain one JSON object",http.StatusBadRequest); return }
 	model:=trainingcore.NewModel(request.Seed)
-	tasks,err:=authority.CreateTinyByteLMGradientBatch(request.RunID,request.Step,model,request.Tokens,request.WorldSize)
+	tasks,err:=authority.CreateTinyByteLMGradientBatch(request.RunID,request.Step,model,[]byte(request.Text),request.WorldSize)
 	if err!=nil { http.Error(w,err.Error(),http.StatusBadRequest); return }
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w,map[string]any{"run_id":request.RunID,"step":request.Step,"model_sha256":mustTrainingModelDigest(model),"batch_id":tasks[0].BatchID,"shard_count":len(tasks),"tasks":tasks})
