@@ -6,7 +6,7 @@
 
 Train a small language model from scratch using selected Windows and Linux computers in one HomeCluster. Each node may contribute its own CPU or a compatible accelerator. A node never contributes a shared physical RAM pool: every node keeps its own memory and storage.
 
-The first actual model-training milestone should prove correct distributed gradients and checkpoint recovery on CPU before enabling any GPU backend. This is intentionally separate from the existing matrix-multiply workload prototype.
+The first CPU software milestone now has a distributed worker-queue implementation, global optimizer commit and per-step checkpoint artifacts. The next qualification gate is a real two-computer run with failure/restart testing on the target OSes before enabling any GPU backend. This remains separate from the existing matrix-multiply workload prototype.
 
 ## Current runtime detection
 
@@ -43,7 +43,7 @@ PyTorch's own security guidance states that its distributed primitives (includin
 
 Reference: [PyTorch security — Using distributed features](https://github.com/pytorch/pytorch/blob/main/SECURITY.md#using-distributed-features).
 
-The first HomeCluster adapter should therefore use an **mTLS parameter-server relay** over the existing pinned member transport, rather than raw Gloo/TCPStore connections:
+The current HomeCluster CPU reference uses an **mTLS parameter-server relay** over the existing pinned member transport, rather than raw Gloo/TCPStore connections:
 1. The controller creates a signed, immutable training-run specification referencing verified dataset, tokenizer and model artifacts by SHA-256 digest.
 2. Only approved, non-revoked members with a current mTLS identity can join the run. The controller assigns each a rank and an input-data shard.
 3. Every node downloads the exact verified model and data artifacts; the training runner is a built-in, versioned program, never an uploaded script.
@@ -52,13 +52,13 @@ The first HomeCluster adapter should therefore use an **mTLS parameter-server re
 6. The controller aggregates gradients weighted by the number of valid samples, applies the optimizer update, writes a new model artifact, and starts the next step only after the previous global step is committed.
 7. Workers do not advance to a later step using stale weights. If a worker disconnects, the run pauses or restarts the step under an explicit membership policy; it does not silently mix different model versions.
 
-This parameter-server relay trades some bandwidth and throughput for authenticated, encrypted, auditable node-to-controller traffic. Before any optimization, prove numerical equivalence against a single-process reference on a tiny fixed dataset. A future direct-collective mode is allowed only after HomeCluster provides a mutually authenticated encrypted tunnel for every peer-to-peer collective socket and tests reject non-members.
+The current relay trades some bandwidth and throughput for authenticated, encrypted, auditable node-to-controller traffic. Each rank is a bounded allow-listed worker task inside the existing lease/retry system; every worker result is independently recomputed by the controller. The tiny model's local parallel-gradient tests and controller verifier compare against the serial numerical reference. The active relay payload is bounded JSON inside TLS; the HCG1 binary codec below is not yet used on the live path. A future direct-collective mode is allowed only after HomeCluster provides a mutually authenticated encrypted tunnel for every peer-to-peer collective socket and tests reject non-members.
 
 ## Gradient transport encoding
 
 The CPU reference includes a fixed HCG1 binary gradient envelope for future mTLS relay use. It carries run/step/model digest/rank/sample count/loss in a strict versioned JSON header, followed by the built-in model's fixed-shape little-endian float64 tensors. The decoder rejects unknown fields, unsupported versions, wrong shapes, truncated or trailing bytes, invalid digests, out-of-range metadata and non-finite tensor values. The codec is bounded to 128 KiB per gradient.
 
-This is only the payload codec; the authenticated controller endpoint, per-run rank authorization, replay protection and physical node-to-node execution are still unimplemented.
+This is a format prototype, not the active payload encoding. The live controller path uses per-task run/step/rank/model binding, member certificate authorization, bounded leases and deterministic re-verification over the existing mTLS worker queue. A measured migration to HCG1 is a future optimization; physical multi-computer acceptance is still pending.
 
 ## Training formats and data safety
 
