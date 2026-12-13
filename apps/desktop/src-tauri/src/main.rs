@@ -254,7 +254,7 @@ fn valid_artifact_id(id: &str) -> bool {
 }
 
 fn valid_artifact_path(path: &str) -> bool {
-    if path == "/v1/artifacts" {
+    if path == "/v1/artifacts" || path == "/v1/artifacts/remote" {
         return true;
     }
     let Some(tail) = path.strip_prefix("/v1/artifacts/") else { return false; };
@@ -523,6 +523,11 @@ async fn stage_artifact_file(
 #[tauri::command]
 fn list_artifacts() -> Result<Value, String> {
     workload_request(Method::GET, "/v1/artifacts", None)
+}
+
+#[tauri::command]
+fn list_remote_artifacts() -> Result<Value, String> {
+    workload_request(Method::GET, "/v1/artifacts/remote", None)
 }
 
 #[tauri::command]
@@ -943,6 +948,7 @@ fn main() {
             pick_artifact_file,
             stage_artifact_file,
             list_artifacts,
+            list_remote_artifacts,
             publish_artifact,
             sync_artifact,
             delete_artifact,
