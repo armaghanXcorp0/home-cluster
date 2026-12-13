@@ -751,7 +751,7 @@ function App() {
                     disabled={computeSaving}
                     onChange={(event) => setComputePolicy({ ...computePolicy, enabled: event.target.checked })}
                   />
-                  <span><strong>Allow HomeCluster to run approved compute tasks on this computer</strong><small>{computeCapacity.is_controller ? "This enables the controller host to process its own queued work. Off by default." : "Off by default. This setting does not enable file or desktop access."}</small></span>
+                  <span><strong>Allow HomeCluster to run approved compute tasks on this computer</strong><small>{computeCapacity.is_controller ? "This enables the controller host to process its own queued work. Off by default; a running shard may finish first when paused." : "Off by default. Turning it off stops new work; a running short shard may finish first. This does not enable file or desktop access."}</small></span>
                 </label>
                 <div className="compute-policy-fields">
                   <label className="compute-policy-field" htmlFor="compute-cpu-workers">
