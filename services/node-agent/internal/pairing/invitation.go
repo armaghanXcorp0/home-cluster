@@ -125,6 +125,7 @@ type persistedState struct {
 	ResourceSnapshots  map[string]resources.Snapshot     `json:"resource_snapshots,omitempty"`
 	MemberNames map[string]string `json:"member_names,omitempty"`
 	WorkloadTasks map[string]workload.Task `json:"workload_tasks,omitempty"`
+	ComputePolicies map[string]workload.Policy `json:"compute_policies,omitempty"`
 }
 
 type Authority struct {
@@ -141,6 +142,7 @@ type Authority struct {
 	resourceSnapshots map[string]resources.Snapshot
 	memberNames map[string]string
 	workloadTasks map[string]workload.Task
+	computePolicies map[string]workload.Policy
 	statePath      string
 	now            func() time.Time
 }
@@ -172,6 +174,7 @@ func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
 		resourceSnapshots: make(map[string]resources.Snapshot),
 		memberNames: make(map[string]string),
 		workloadTasks: make(map[string]workload.Task),
+		computePolicies: make(map[string]workload.Policy),
 		now:            time.Now,
 	}
 }
@@ -471,10 +474,12 @@ func (a *Authority) RevokeDevice(deviceID string) error {
 	}
 	previous := a.revoked[deviceID]
 	lastSeen, hadLastSeen := a.lastSeen[deviceID]
+	previousPolicy, hadPolicy := a.computePolicies[deviceID]
 	resourceSnapshot, hadResourceSnapshot := a.resourceSnapshots[deviceID]
 	a.revoked[deviceID] = true
 	delete(a.lastSeen, deviceID)
 	delete(a.resourceSnapshots, deviceID)
+	delete(a.computePolicies, deviceID)
 	previousTasks := make(map[string]workload.Task)
 	for id, task := range a.workloadTasks {
 		if task.AssignedDeviceID == deviceID && (task.Status == workload.StatusRunning || task.Status == workload.StatusCancelRequested) {
@@ -499,6 +504,7 @@ func (a *Authority) RevokeDevice(deviceID string) error {
 		a.revoked[deviceID] = previous
 		if hadLastSeen { a.lastSeen[deviceID] = lastSeen }
 		if hadResourceSnapshot { a.resourceSnapshots[deviceID] = resourceSnapshot }
+		if hadPolicy { a.computePolicies[deviceID] = previousPolicy }
 		for id, task := range previousTasks { a.workloadTasks[id] = task }
 		return fmt.Errorf("persist device revocation: %w", err)
 	}
@@ -659,6 +665,13 @@ func (a *Authority) ClaimWorkloadTask(deviceID string, capacity workload.ClaimRe
 	if _, exists := a.members[deviceID]; !exists || a.revoked[deviceID] {
 		return nil, errors.New("device membership is not active")
 	}
+	policy, optedIn := a.computePolicies[deviceID]
+	if !optedIn || !policy.Enabled {
+		return nil, errors.New("member has not enabled compute sharing")
+	}
+	if capacity.CPUWorkers > policy.CPUWorkers || capacity.MemoryLimitBytes > policy.MemoryLimitBytes {
+		return nil, errors.New("worker capacity exceeds the member's approved compute policy")
+	}
 
 	now := a.now().UTC()
 	previous := make(map[string]workload.Task)
@@ -797,6 +810,30 @@ func (a *Authority) CompleteWorkloadTask(deviceID, taskID string, completion wor
 	return nil
 }
 
+
+func (a *Authority) SetMemberComputePolicy(deviceID string, policy workload.Policy) error {
+	if policy.CPUWorkers < 1 || policy.CPUWorkers > 64 || policy.MemoryLimitBytes < workload.MinimumMemory {
+		return errors.New("member compute policy is outside supported CPU or memory limits")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, exists := a.members[deviceID]; !exists || a.revoked[deviceID] {
+		return errors.New("device membership is not active")
+	}
+	if policy.UpdatedAtUTC.IsZero() {
+		policy.UpdatedAtUTC = a.now().UTC()
+	} else {
+		policy.UpdatedAtUTC = policy.UpdatedAtUTC.UTC()
+	}
+	previous, hadPrevious := a.computePolicies[deviceID]
+	a.computePolicies[deviceID] = policy
+	if err := a.saveLocked(); err != nil {
+		if hadPrevious { a.computePolicies[deviceID] = previous } else { delete(a.computePolicies, deviceID) }
+		return fmt.Errorf("persist member compute policy: %w", err)
+	}
+	return nil
+}
+
 func (a *Authority) IsDeviceActive(deviceID string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -828,6 +865,7 @@ func (a *Authority) saveLocked() error {
 		ResourceSnapshots: make(map[string]resources.Snapshot, len(a.resourceSnapshots)),
 		MemberNames: make(map[string]string, len(a.memberNames)),
 		WorkloadTasks: make(map[string]workload.Task, len(a.workloadTasks)),
+		ComputePolicies: make(map[string]workload.Policy, len(a.computePolicies)),
 	}
 	for id, invitation := range a.pending {
 		state.PendingInvitations[id] = persistedInvitation{
@@ -864,6 +902,11 @@ func (a *Authority) saveLocked() error {
 		task.Payload = append(json.RawMessage(nil), task.Payload...)
 		task.Result = append(json.RawMessage(nil), task.Result...)
 		state.WorkloadTasks[id] = task
+	}
+	for id, policy := range a.computePolicies {
+		if _, active := a.members[id]; active && !a.revoked[id] {
+			state.ComputePolicies[id] = policy
+		}
 	}
 	raw, err := json.MarshalIndent(state, "", "  ")
 	if err != nil { return err }
