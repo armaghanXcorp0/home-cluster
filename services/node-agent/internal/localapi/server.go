@@ -81,6 +81,7 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/pairing/", server.handlePairing)
 	mux.HandleFunc("/v1/join", server.handleJoin)
 	mux.HandleFunc("/v1/join/status", server.handleJoinStatus)
+	mux.HandleFunc("/v1/join/leave", server.handleLeaveCluster)
 	mux.HandleFunc("/v1/discovery", server.handleDiscovery)
 	mux.HandleFunc("/v1/join/controller-health", server.handleControllerHealth)
 	server.http = &http.Server{
@@ -512,6 +513,19 @@ func (s *Server) handleJoinStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, result)
+}
+
+func (s *Server) handleLeaveCluster(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := pairtransport.LeaveCluster(r.Context()); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, map[string]any{"left": true})
 }
 
 func (s *Server) handleInventory(w http.ResponseWriter, r *http.Request) {
