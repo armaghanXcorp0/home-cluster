@@ -118,6 +118,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Tauri Linux dependencies
         run: |
+          # Hosted runners may carry a Microsoft package feed that is not
+          # required by Tauri and can intermittently return HTTP 403.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/packages-microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
       - name: Install locked workspace dependencies
