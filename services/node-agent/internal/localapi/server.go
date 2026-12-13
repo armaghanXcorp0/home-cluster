@@ -371,6 +371,13 @@ func (s *Server) handleComputePolicy(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "could not read compute-sharing policy", http.StatusInternalServerError)
 			return
 		}
+		isController := false
+		if !isMember {
+			if authority, authorityErr := s.PairingAuthority(); authorityErr == nil {
+				policy, _ = authority.ControllerComputePolicyState()
+				isController = true
+			}
+		}
 		snapshot, collectErr := s.resourceCollector(r.Context())
 		if collectErr != nil {
 			http.Error(w, "could not inspect local compute capacity", http.StatusServiceUnavailable)
@@ -378,6 +385,7 @@ func (s *Server) handleComputePolicy(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]any{
 			"is_member": isMember,
+			"is_controller": isController,
 			"policy": policy,
 			"logical_processors": snapshot.CPU.LogicalProcessors,
 			"available_memory_bytes": snapshot.Memory.AvailableBytes,
@@ -406,16 +414,37 @@ func (s *Server) handleComputePolicy(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := pairtransport.SetComputePolicy(request); err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
+		_, isMember, err := pairtransport.ComputePolicyState()
+		if err != nil {
+			http.Error(w, "could not read current compute-sharing role", http.StatusInternalServerError)
 			return
 		}
-		policy, isMember, err := pairtransport.ComputePolicyState()
+		isController := false
+		var saved workload.Policy
+		if isMember {
+			if err := pairtransport.SetComputePolicy(request); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			saved, _, err = pairtransport.ComputePolicyState()
+		} else {
+			authority, authorityErr := s.PairingAuthority()
+			if authorityErr != nil {
+				http.Error(w, "join a cluster or create one before enabling compute sharing", http.StatusConflict)
+				return
+			}
+			if err := authority.SetControllerComputePolicy(request); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			saved, _ = authority.ControllerComputePolicyState()
+			isController = true
+		}
 		if err != nil {
 			http.Error(w, "compute policy was saved but could not be reloaded", http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, map[string]any{"is_member": isMember, "policy": policy})
+		writeJSON(w, map[string]any{"is_member": isMember, "is_controller": isController, "policy": saved})
 	default:
 		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
