@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -107,7 +108,7 @@ func TestProbeCandidatesReportsMissingInterpreter(t *testing.T) {
 		func(string) (string, error) { return "", errors.New("missing") },
 		func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
 	)
-	if !errors.Is(err, execErrNotFound()) && err == nil {
-		t.Fatal("missing Python interpreter was not reported")
+	if !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("missing Python interpreter error = %v", err)
 	}
 }
