@@ -536,7 +536,7 @@ func (s *Server) handleTrainingStep(w http.ResponseWriter, r *http.Request) {
 	if err != nil { http.Error(w,"create a cluster on this computer before starting training",http.StatusConflict); return }
 	policy, configured := authority.ControllerComputePolicyState()
 	if !configured || !policy.Enabled { http.Error(w,"enable compute sharing on the controller before starting training",http.StatusConflict); return }
-	r.Body = http.MaxBytesReader(w,r.Body,trainingcore.MaxDatasetBytes*2+4096)
+	r.Body = http.MaxBytesReader(w,r.Body,1<<20)
 	decoder:=json.NewDecoder(r.Body); decoder.DisallowUnknownFields()
 	var request struct {
 		RunID string `json:"run_id"`
