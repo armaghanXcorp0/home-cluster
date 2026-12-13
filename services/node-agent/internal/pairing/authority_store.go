@@ -138,6 +138,15 @@ func (a *Authority) loadState() error {
 		if err := run.Model.Validate(); err != nil {
 			return fmt.Errorf("training run %q has an invalid model: %w", id, err)
 		}
+		if run.NextStep != run.CompletedSteps {
+			return fmt.Errorf("training run %q has inconsistent committed-step counters", id)
+		}
+		if run.CheckpointSHA256 != "" {
+			checkpointDigest, err := hex.DecodeString(run.CheckpointSHA256)
+			if err != nil || len(checkpointDigest) != 32 || hex.EncodeToString(checkpointDigest) != run.CheckpointSHA256 {
+				return fmt.Errorf("training run %q has an invalid checkpoint digest", id)
+			}
+		}
 		modelSHA, err := trainingcore.ModelDigest(run.Model)
 		if err != nil || modelSHA != run.ModelSHA256 {
 			return fmt.Errorf("training run %q has a mismatched model digest", id)
@@ -197,6 +206,21 @@ func (a *Authority) loadState() error {
 			}
 		}
 		a.workloadTasks[id] = task
+	}
+	trainingStateChanged := false
+	for _, run := range a.trainingRuns {
+		if run.Status != trainingRunRunning { continue }
+		previousStatus, previousBatch, previousError := run.Status, run.CurrentBatchID, run.LastError
+		if err := a.commitTrainingBatchLocked(run.CurrentBatchID); err != nil {
+			return fmt.Errorf("recover training run %q: %w", run.RunID, err)
+		}
+		current := a.trainingRuns[run.RunID]
+		if current.Status != previousStatus || current.CurrentBatchID != previousBatch || current.LastError != previousError {
+			trainingStateChanged = true
+		}
+	}
+	if trainingStateChanged {
+		if err := a.saveLocked(); err != nil { return fmt.Errorf("persist recovered training state: %w",err) }
 	}
 	return nil
 }
