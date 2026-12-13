@@ -275,7 +275,7 @@ func (a *Authority) QueueTinyByteLMTrainingStep(runID string, seed int64, tokens
 // estimate, not a guarantee that each host's OS worker backend is healthy.
 func (a *Authority) trainingWorkerCountLocked(now time.Time) int {
 	count := 0
-	if a.controllerComputePolicySet && a.controllerComputePolicy.Enabled {
+	if a.controllerComputePolicySet && a.controllerComputePolicy.Enabled && a.controllerWorkerAvailable != nil && a.controllerWorkerAvailable() {
 		count++
 	}
 	for deviceID, policy := range a.computePolicies {
