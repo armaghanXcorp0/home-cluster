@@ -64,6 +64,31 @@ A queued task can be cancelled immediately. A running task receives a cancellati
 - The controller independently verifies matrix output before recording success.
 - Only the built-in `matrix-multiply` kind is accepted. Payload size, matrix size, seed, result size and queue history are bounded.
 
+## Experimental tiny byte-level CPU training
+
+The current training branch also adds a first distributed CPU training path on the same authenticated worker queue. This is a deliberately tiny neural bigram model used to prove that separate computers can calculate and verify gradients before one global optimizer update.
+
+### Run one global training step
+
+1. On the controller, enable **Use the controller computer as a worker** in **Resources**.
+2. On each additional computer, approve pairing and enable **Compute contribution**. Keep the HomeCluster agent running and make sure those devices show online.
+3. On the controller, open **Workloads** and inspect **Training runtime readiness**. This panel only detects installed local runtimes; it does not install PyTorch or enable GPU training.
+4. In **Model training progress**, check the number of online opted-in devices. Choose a **Worker shards** value no greater than that number. The controller enforces one rank per distinct computer.
+5. Enter a run ID and UTF-8 training text, then select **Queue training step**.
+6. Watch **Model training progress**. A step is committed only after every assigned computer returns a gradient that passes controller-side verification. The controller sample-weights the gradients, applies one global clipped-SGD update and writes a verified checkpoint artifact.
+7. To continue the same run, select **Queue training step** again with the same run ID, seed, worker count and text. The next step uses the previous committed model. Do not change those inputs for an existing run.
+
+An in-flight run and task batch are stored in the controller authority state. Worker leases recover abandoned assignments. A failed or cancelled rank fails the whole global step without advancing the model; the same run can be submitted again to retry that step. The desktop shows the committed step count, last loss, model digest and latest checkpoint digest.
+
+### What the model does and does not prove
+
+- Architecture: 256-byte vocabulary, 16-dimensional embedding and linear next-byte softmax head (8,448 parameters).
+- Input: raw UTF-8 bytes, maximum 16,384 bytes per training request.
+- Parallelism: one data-parallel rank per participating computer; each node further uses its own configured local CPU worker count.
+- Synchronization: gradients travel as bounded task JSON inside the existing mTLS connection. The controller recomputes each result against the immutable model/data shard, aggregates all ranks and advances a single global model version.
+- Checkpointing: every committed step writes a versioned, SHA-256-verified checkpoint artifact and persists the run state. Controller authority-state restart restores the run and queue; restoring a run from a checkpoint after losing/corrupting the authority state is not yet implemented.
+- This is a training/protocol proof, not a Transformer, useful language generator or production LLM.
+
 ## Exact limitations
 
 This is a CPU task-dispatch prototype, not a distributed-memory machine or distributed LLM trainer:
@@ -75,7 +100,9 @@ This is a CPU task-dispatch prototype, not a distributed-memory machine or distr
 - If the Linux systemd user manager/controllers or Windows Job Object APIs cannot apply the limits, the worker fails closed and does not execute the task.
 - Physical confirmation of CPU quota, memory pressure, cancellation, OOM handling and cleanup is still required on the actual Pop!_OS and Windows devices.
 - GPU models are discovered; NVIDIA utilization, temperature and VRAM-use metrics are displayed when `nvidia-smi` exposes them. AMD telemetry and all GPU workload backends remain unimplemented.
-- Model/checkpoint transfer, tensor/model sharding, distributed gradients, training framework adapters and LLM checkpoint recovery are not implemented.
+- GPU workload execution (including AMD Radeon RX 5500 XT support), a fixed PyTorch/Transformer runner, tensor/model parallelism and pooled physical RAM are not implemented.
+- The tiny Go bigram trainer queues one global step per desktop action. It is not an unattended multi-epoch trainer or a production LLM training stack.
+- Checkpoint artifact fallback after authority-state loss/corruption, and physical multi-node checkpoint/restore qualification, remain outstanding.
 - Physical LAN testing across the target Linux and Windows computers is still required. Passing CI alone does not prove router, firewall, sleep/resume or real-device behavior.
 
 ## Acceptance test checklist
@@ -99,4 +126,12 @@ Use at least one controller and one worker on the same private LAN. Record OS ve
 - [ ] A worker process killed mid-task causes lease expiry and requeue.
 - [ ] Revoking a worker requeues its active task and removes its opt-in.
 - [ ] Controller restart restores the task queue and member compute policies.
+- [ ] With two online opted-in computers, a two-rank training step assigns one rank to each computer; a single computer cannot claim both ranks, including concurrently.
+- [ ] Local four-CPU gradient calculation matches the serial reference within the documented tolerance.
+- [ ] The controller rejects a tampered, duplicate, stale or non-finite gradient.
+- [ ] A complete training step applies exactly one global optimizer update and changes the model digest.
+- [ ] Each committed step creates a complete verified checkpoint artifact.
+- [ ] Repeating a run ID with identical inputs queues the next step from the committed model; changing the seed, data or worker count is rejected.
+- [ ] A controller restart restores training runs and in-flight gradient tasks.
+- [ ] A failed rank cancels sibling work, does not advance the global step and allows an explicit retry.
 - [ ] Repeat all applicable tests over Wi-Fi and Ethernet, then on Linux and Windows.
