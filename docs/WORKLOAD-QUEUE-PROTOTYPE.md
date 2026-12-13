@@ -73,7 +73,7 @@ This is a CPU task-dispatch prototype, not a distributed-memory machine or distr
 - The CPU worker count limits HomeCluster's own goroutines; it does not reserve CPU time or hard-throttle unrelated processes.
 - The memory budget is an application-level task admission estimate. It is not an OS-enforced memory ceiling and cannot prevent other processes from consuming RAM.
 - Linux cgroups v2 and Windows Job Objects still need to be integrated and tested for hard process limits.
-- GPU models are discovered but no GPU workload backend or temperature/utilization reader is implemented.
+- GPU models are discovered; NVIDIA utilization, temperature and VRAM-use metrics are displayed when `nvidia-smi` exposes them. AMD telemetry and all GPU workload backends remain unimplemented.
 - Model/checkpoint transfer, tensor/model sharding, distributed gradients, training framework adapters and LLM checkpoint recovery are not implemented.
 - Physical LAN testing across the target Linux and Windows computers is still required. Passing CI alone does not prove router, firewall, sleep/resume or real-device behavior.
 
