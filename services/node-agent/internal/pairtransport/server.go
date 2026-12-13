@@ -10,12 +10,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"os"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/artifactstore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/discovery"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
@@ -30,6 +32,7 @@ type Server struct {
 	hostname string
 	port int
 	authority AuthorityProvider
+	artifacts *artifactstore.Store
 	http *http.Server
 }
 
@@ -39,7 +42,9 @@ func NewServer(hostname string, port int, authority AuthorityProvider) (*Server,
 	if port < 1 || port > 65535 { return nil, errors.New("enrollment port is invalid") }
 	if authority == nil { return nil, errors.New("cluster authority provider is required") }
 
-	s := &Server{hostname: hostname, port: port, authority: authority}
+	artifacts, err := artifactstore.NewForCurrentUser()
+	if err != nil { return nil, fmt.Errorf("initialize private artifact storage: %w", err) }
+	s := &Server{hostname: hostname, port: port, authority: authority, artifacts: artifacts}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/enroll/request", s.handleEnrollmentRequest)
 	mux.HandleFunc("/v1/enroll/status/", s.handleEnrollmentStatus)
@@ -49,6 +54,8 @@ func NewServer(hostname string, port int, authority AuthorityProvider) (*Server,
 	mux.HandleFunc("/v1/controller/compute/policy", s.handleControllerComputePolicy)
 	mux.HandleFunc("/v1/controller/tasks/claim", s.handleControllerTaskClaim)
 	mux.HandleFunc("/v1/controller/tasks/", s.handleControllerTaskComplete)
+	mux.HandleFunc("/v1/controller/artifacts", s.handleControllerArtifacts)
+	mux.HandleFunc("/v1/controller/artifacts/", s.handleControllerArtifact)
 	mux.HandleFunc("/v1/member/leave", s.handleMemberLeave)
 	s.http = &http.Server{
 		Handler: mux,
@@ -405,6 +412,150 @@ func (s *Server) handleControllerTaskComplete(w http.ResponseWriter, r *http.Req
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+
+func (s *Server) authenticatedArtifactMember(r *http.Request) (string, error) {
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return "", errors.New("approved device certificate required")
+	}
+	authority, err := s.authority()
+	if err != nil {
+		return "", errors.New("cluster is not initialized on this computer")
+	}
+	deviceID, err := authority.VerifyMemberCertificate(r.TLS.PeerCertificates[0].Raw, time.Now())
+	if err != nil || !authority.MarkSeen(deviceID) {
+		return "", errors.New("device membership is not active")
+	}
+	return deviceID, nil
+}
+
+// handleControllerArtifacts creates manifests and lists artifacts visible to
+// the authenticated cluster member. Artifact bytes are uploaded as bounded,
+// independently checksummed chunks through handleControllerArtifact.
+func (s *Server) handleControllerArtifacts(w http.ResponseWriter, r *http.Request) {
+	deviceID, err := s.authenticatedArtifactMember(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		manifests, err := s.artifacts.List(deviceID)
+		if err != nil {
+			http.Error(w, "could not list artifacts", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"artifacts": manifests})
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		var request artifactstore.ManifestRequest
+		if err := decoder.Decode(&request); err != nil {
+			http.Error(w, "invalid artifact manifest", http.StatusBadRequest)
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			http.Error(w, "artifact manifest must contain one JSON object", http.StatusBadRequest)
+			return
+		}
+		manifest, err := s.artifacts.Create(deviceID, request)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, manifest)
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleControllerArtifact(w http.ResponseWriter, r *http.Request) {
+	deviceID, err := s.authenticatedArtifactMember(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/controller/artifacts/"), "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.NotFound(w, r)
+		return
+	}
+	id := parts[0]
+	if len(parts) == 1 {
+		switch r.Method {
+		case http.MethodGet:
+			manifest, err := s.artifacts.Get(deviceID, id)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, manifest)
+		case http.MethodDelete:
+			if err := s.artifacts.Delete(deviceID, id); err != nil {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.Header().Set("Allow", "GET, DELETE")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+		return
+	}
+	if len(parts) == 2 && parts[1] == "complete" {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		manifest, err := s.artifacts.Finalize(deviceID, id)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, manifest)
+		return
+	}
+	if len(parts) != 3 || parts[1] != "chunks" {
+		http.NotFound(w, r)
+		return
+	}
+	index, err := strconv.Atoi(parts[2])
+	if err != nil || index < 0 {
+		http.NotFound(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodPut:
+		if r.ContentLength < 0 {
+			http.Error(w, "chunk uploads require a Content-Length header", http.StatusLengthRequired)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, artifactstore.ChunkSize+1)
+		if err := s.artifacts.PutChunk(deviceID, id, index, r.ContentLength, r.Body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case http.MethodGet:
+		chunk, err := s.artifacts.ReadChunk(deviceID, id, index)
+		if err != nil {
+			http.Error(w, "artifact chunk is unavailable", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(chunk)))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(chunk)
+	default:
+		w.Header().Set("Allow", "GET, PUT")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) handleMemberLeave(w http.ResponseWriter, r *http.Request) {
