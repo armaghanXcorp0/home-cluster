@@ -270,6 +270,15 @@ func (a *Authority) QueueTinyByteLMTrainingStep(runID string, seed int64, tokens
 	return summarizeTrainingRun(run), tasks, nil
 }
 
+// SetControllerWorkerAvailability refreshes the controller's local OS
+// enforcement capability from its worker loop. This value is runtime-only and
+// is deliberately not persisted across restarts.
+func (a *Authority) SetControllerWorkerAvailability(available bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.controllerWorkerAvailable = available
+}
+
 // TrainingWorkerCount reports how many distinct computers are currently
 // opted in and recently seen by the controller. It is an online-membership
 // estimate, not a guarantee that each host's OS worker backend is healthy.
