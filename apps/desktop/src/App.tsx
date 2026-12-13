@@ -186,6 +186,7 @@ function App() {
   const [trainingWorldSize, setTrainingWorldSize] = useState(2);
   const [trainingRunId, setTrainingRunId] = useState("homecluster-demo-run");
   const [trainingRuns, setTrainingRuns] = useState<TrainingRun[]>([]);
+  const [onlineTrainingWorkers, setOnlineTrainingWorkers] = useState(0);
   const [trainingRunsError, setTrainingRunsError] = useState("");
   const [trainingRuntime, setTrainingRuntime] = useState<TrainingRuntime | null>(null);
   const [trainingRuntimeLoading, setTrainingRuntimeLoading] = useState(false);
@@ -207,8 +208,9 @@ function App() {
       return;
     }
     try {
-      const result = await invoke<{ runs: TrainingRun[] }>("list_tiny_lm_training_runs");
+      const result = await invoke<{ runs: TrainingRun[]; online_opted_in_workers: number }>("list_tiny_lm_training_runs");
       setTrainingRuns(result.runs || []);
+      setOnlineTrainingWorkers(result.online_opted_in_workers || 0);
       setTrainingRunsError("");
     } catch (error) {
       setTrainingRunsError(typeof error === "string" ? error : "Could not load training runs.");
@@ -1345,7 +1347,7 @@ function App() {
             </section>
             <section className="panel workload-queue-panel">
               <div className="panel-heading">
-                <div><div className="eyebrow">PERSISTENT TRAINING RUNS</div><h2>Model training progress</h2></div>
+                <div><div className="eyebrow">PERSISTENT TRAINING RUNS</div><h2>Model training progress</h2><small>{onlineTrainingWorkers} online opted-in compute device{onlineTrainingWorkers === 1 ? "" : "s"} detected</small></div>
                 <button className="button button--secondary device-action-button" disabled={workloadBusy} onClick={() => void refreshTrainingRuns()}>Refresh runs</button>
               </div>
               {trainingRunsError && <p className="resource-inline-error">{trainingRunsError}</p>}
@@ -1384,13 +1386,13 @@ function App() {
               </label>
               <label className="workload-form-field" htmlFor="training-world-size">
                 <span>Worker shards</span>
-                <input id="training-world-size" className="workload-input" type="number" min={1} max={64} value={trainingWorldSize} onChange={(event) => setTrainingWorldSize(Math.max(1, Math.min(64, Number(event.target.value) || 1)))} />
-                <small>One gradient shard per worker. Each computer needs the same model replica.</small>
+                <input id="training-world-size" className="workload-input" type="number" min={1} max={64} value={trainingWorldSize} max={Math.max(1, onlineTrainingWorkers)} onChange={(event) => setTrainingWorldSize(Math.max(1, Math.min(Math.max(1, onlineTrainingWorkers), Number(event.target.value) || 1)))} />
+                <small>One gradient rank per online opted-in computer. Each computer keeps its own full model replica; RAM is not pooled.</small>
               </label>
               <div className="workload-action-row">
-                <button className="button button--primary" disabled={workloadBusy || trainingText.length < 2 || !trainingRunId.trim()} onClick={() => void createTinyLMTrainingStep()}>{workloadBusy ? "Submitting…" : "Queue training step"}</button>
+                <button className="button button--primary" disabled={workloadBusy || trainingText.length < 2 || !trainingRunId.trim() || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers} onClick={() => void createTinyLMTrainingStep()}>{workloadBusy ? "Submitting…" : "Queue training step"}</button>
               </div>
-              <p className="resource-note">Experimental CPU-only reference. The cluster verifies each worker's gradient against the submitted model and data shard. A full multi-step optimizer coordinator, automatic checkpoint recovery, Transformer architecture and GPU execution are not yet included.</p>
+              <p className="resource-note">Experimental CPU-only byte-level bigram reference. Every rank is assigned to a different online opted-in computer, and the controller verifies gradients before applying one global SGD update. The UI queues one step per click; this is not a Transformer, GPU trainer or production LLM.</p>
             </section>
             <section className="panel workload-create-panel">
               <div className="panel-heading">
