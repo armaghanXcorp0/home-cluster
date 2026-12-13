@@ -262,6 +262,9 @@ func approveWorkloadTestDevice(t *testing.T, authority *Authority, deviceID stri
 	pending, err := authority.RequestPairing(request)
 	if err != nil { t.Fatal(err) }
 	if _, err := authority.ApprovePending(pending.RequestID); err != nil { t.Fatal(err) }
+	if err := authority.SetMemberComputePolicy(deviceID, workload.Policy{
+		Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 64 << 20,
+	}); err != nil { t.Fatal(err) }
 }
 
 func TestWorkloadQueueClaimsVerifiesAndCancelsTasks(t *testing.T) {
@@ -343,6 +346,46 @@ func TestRevokingWorkerRequeuesItsActiveTask(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	if reclaimed == nil || reclaimed.ID != task.ID || reclaimed.AssignedDeviceID != "worker-two" {
 		t.Fatalf("active task was not requeued after revocation: %+v", reclaimed)
+	}
+}
+
+
+func TestApprovedMemberCannotClaimWithoutComputeOptIn(t *testing.T) {
+	authority, err := NewAuthority("opt-in-cluster")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	request, _ := newDevice(t, invitation, "not-opted-in")
+	pending, err := authority.RequestPairing(request)
+	if err != nil { t.Fatal(err) }
+	if _, err := authority.ApprovePending(pending.RequestID); err != nil { t.Fatal(err) }
+	_, err = authority.ClaimWorkloadTask("not-opted-in", workload.ClaimRequest{
+		CPUWorkers: 1, MemoryLimitBytes: 64 << 20,
+	})
+	if err == nil {
+		t.Fatal("approved but non-opted-in member claimed compute work")
+	}
+}
+
+func TestControllerComputePolicyPersistence(t *testing.T) {
+	dir := t.TempDir()
+	private := filepath.Join(dir, "authority.key")
+	authority, err := NewAuthority("policy-persist-cluster")
+	if err != nil { t.Fatal(err) }
+	if err := os.WriteFile(private, authority.private, 0o600); err != nil { t.Fatal(err) }
+	authority.statePath = private + ".state.json"
+	approveWorkloadTestDevice(t, authority, "policy-worker")
+
+	reloaded, err := LoadAuthority("policy-persist-cluster", private)
+	if err != nil { t.Fatal(err) }
+	task, err := reloaded.CreateWorkloadTask(workload.KindMatrixMultiply, json.RawMessage(`{"size":8,"seed":2}`))
+	if err != nil { t.Fatal(err) }
+	claimed, err := reloaded.ClaimWorkloadTask("policy-worker", workload.ClaimRequest{
+		CPUWorkers: 2, MemoryLimitBytes: 64 << 20,
+	})
+	if err != nil { t.Fatal(err) }
+	if claimed == nil || claimed.ID != task.ID {
+		t.Fatalf("persisted compute opt-in was not restored: %+v", claimed)
 	}
 }
 
