@@ -320,7 +320,7 @@ fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<V
 }
 
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct ArtifactProgressEvent<'a> {
     artifact_id: &'a str,
     uploaded_chunks: usize,
