@@ -12,7 +12,8 @@
     "web:dev": "npm run dev --workspace @homecluster/desktop",
     "web:build": "npm run build --workspace @homecluster/desktop",
     "build:desktop:linux": "npm run tauri --workspace @homecluster/desktop -- build --bundles deb",
-    "build:desktop:windows": "npm run tauri --workspace @homecluster/desktop -- build --bundles msi"
+    "build:desktop:windows": "npm run tauri --workspace @homecluster/desktop -- build --bundles msi",
+    "test": "node --test tests/*.test.mjs"
   },
   "engines": {
     "node": ">=20.19.0"
