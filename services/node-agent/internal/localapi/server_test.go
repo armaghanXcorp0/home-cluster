@@ -1,6 +1,7 @@
 package localapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/clusterstate"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 )
 
 
@@ -190,3 +192,83 @@ func TestOwnerPairingAPIRequiresOwnerTokenAndSupportsInvitationAndPendingList(t 
 		t.Fatalf("pending list response = %d %s", listResponse.Code, listResponse.Body.String())
 	}
 }
+
+func TestControllerComputePolicyCanBeReadAndSavedThroughLocalAPI(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("c", 64)
+	server, err := NewServer(token, "test", inventory.Collect)
+	if err != nil { t.Fatal(err) }
+	server.resourceCollector = func(context.Context) (resources.Snapshot, error) {
+		return resources.Snapshot{
+			CPU: resources.CPUStats{LogicalProcessors: 4},
+			Memory: resources.MemoryStats{TotalBytes: 1 << 30, AvailableBytes: 512 << 20},
+		}, nil
+	}
+	store, err := clusterstate.NewForCurrentUser()
+	if err != nil { t.Fatal(err) }
+	if _, err := store.Create("Controller compute test"); err != nil { t.Fatal(err) }
+	handler := server.authenticated(http.HandlerFunc(server.handleComputePolicy))
+
+	request := httptest.NewRequest(http.MethodGet, "/v1/compute/policy", nil)
+	request.RemoteAddr = "127.0.0.1:12345"
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "\"is_controller\":true") ||
+		!strings.Contains(response.Body.String(), "\"enabled\":false") {
+		t.Fatalf("controller initial compute policy = %d %s", response.Code, response.Body.String())
+	}
+
+	body := `{"enabled":true,"cpu_workers":2,"memory_limit_bytes":134217728}`
+	update := httptest.NewRequest(http.MethodPost, "/v1/compute/policy", strings.NewReader(body))
+	update.RemoteAddr = "127.0.0.1:12345"
+	update.Header.Set("Authorization", "Bearer "+token)
+	updateResponse := httptest.NewRecorder()
+	handler.ServeHTTP(updateResponse, update)
+	if updateResponse.Code != http.StatusOK || !strings.Contains(updateResponse.Body.String(), "\"is_controller\":true") ||
+		!strings.Contains(updateResponse.Body.String(), "\"enabled\":true") {
+		t.Fatalf("controller compute policy update = %d %s", updateResponse.Code, updateResponse.Body.String())
+	}
+}
+
+func TestLocalWorkloadAPIEnqueuesDistributedMatrixRowShards(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("b", 64)
+	server, err := NewServer(token, "test", inventory.Collect)
+	if err != nil { t.Fatal(err) }
+	store, err := clusterstate.NewForCurrentUser()
+	if err != nil { t.Fatal(err) }
+	if _, err := store.Create("Matrix queue test"); err != nil { t.Fatal(err) }
+	handler := server.authenticated(http.HandlerFunc(server.handleTasks))
+
+	body := `{"kind":"matrix-multiply","payload":{"size":24,"seed":7}}`
+	request := httptest.NewRequest(http.MethodPost, "/v1/tasks", strings.NewReader(body))
+	request.RemoteAddr = "127.0.0.1:12345"
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("matrix batch creation = %d %s", response.Code, response.Body.String())
+	}
+	var batch struct {
+		BatchID string `json:"batch_id"`
+		ShardCount int `json:"shard_count"`
+		Tasks []struct {
+			BatchID string `json:"batch_id"`
+			Payload workload.MatrixMultiplyPayload `json:"payload"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &batch); err != nil { t.Fatal(err) }
+	if batch.BatchID == "" || batch.ShardCount != 3 || len(batch.Tasks) != 3 {
+		t.Fatalf("unexpected matrix batch response: %+v", batch)
+	}
+	nextRow := 0
+	for _, task := range batch.Tasks {
+		if task.BatchID != batch.BatchID || task.Payload.RowStart != nextRow || task.Payload.RowEnd <= task.Payload.RowStart {
+			t.Fatalf("matrix batch returned overlapping or missing rows: %+v", task)
+		}
+		nextRow = task.Payload.RowEnd
+	}
+	if nextRow != 24 { t.Fatalf("shards cover rows 0..%d, expected 0..24", nextRow) }
+}
+
