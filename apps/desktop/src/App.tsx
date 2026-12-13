@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { BrandMark } from "./components/BrandMark";
+import { StatusDot } from "./components/StatusDot";
+import { formatBytes, formatPercent } from "./lib/format.js";
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
 
 type Screen = "overview" | "create" | "join" | "devices" | "resources";
@@ -22,38 +25,6 @@ type ClusterMetadata = { id: string; name: string; controller_id: string; create
 type ClusterState = { configured: boolean; cluster: ClusterMetadata | null };
 type NearbyCandidate = { instance: string; host_name: string; port: number; cluster_id?: string; addresses: string[] };
 type ControllerConnection = { status: string; cluster_id: string; endpoint: string; checked_at_utc: string };
-
-function BrandMark() {
-  return (
-    <div className="brand-mark" aria-hidden="true">
-      <span />
-      <span />
-      <span />
-      <span />
-    </div>
-  );
-}
-
-function StatusDot({ tone = "muted" }: { tone?: "muted" | "warning" | "success" }) {
-  return <span className={"status-dot status-dot--" + tone} aria-hidden="true" />;
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "Unavailable";
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let amount = bytes;
-  let unit = -1;
-  do {
-    amount /= 1024;
-    unit += 1;
-  } while (amount >= 1024 && unit < units.length - 1);
-  return `${amount.toFixed(1)} ${units[unit]}`;
-}
-
-function formatPercent(value: number): string {
-  return Number.isFinite(value) ? `${value.toFixed(1)}%` : "Unavailable";
-}
 
 function App() {
   const [screen, setScreen] = useState<Screen>("overview");
@@ -96,6 +67,7 @@ function App() {
   const [resourceSharingEnabled, setResourceSharingEnabledState] = useState(false);
   const [resourceSharingLoading, setResourceSharingLoading] = useState(false);
   const [resourceSharingError, setResourceSharingError] = useState("");
+  const [leavingCluster, setLeavingCluster] = useState(false);
 
   const refreshResources = useCallback(async () => {
     if (agentState !== "connected") {
@@ -107,6 +79,14 @@ function App() {
     try {
       const snapshot = await invoke<ResourceSnapshot>("agent_resources");
       setResourceSnapshot(snapshot);
+      try {
+        const sharing = await invoke<ResourceSharingState>("get_resource_sharing_state");
+        setResourceSharingIsMember(sharing.is_member);
+        setResourceSharingEnabledState(sharing.enabled);
+        if (!sharing.is_member) setResourceSharingError("");
+      } catch {
+        setResourceSharingError("Could not refresh the resource-sharing preference.");
+      }
       if (clusterState?.configured) {
         try {
           const response = await invoke<{ devices: MemberDevice[] }>("list_pairing_devices");
@@ -357,6 +337,23 @@ function App() {
     }
   };
 
+  const leaveCluster = async () => {
+    if (!window.confirm("Leave this cluster? The cluster owner will revoke this computer, and its saved membership credentials will be removed from this device.")) return;
+    setLeavingCluster(true);
+    setResourceSharingError("");
+    try {
+      await invoke("leave_cluster");
+      setResourceSharingIsMember(false);
+      setResourceSharingEnabledState(false);
+      setResourceSharingError("");
+      setControllerConnection(null);
+    } catch (error) {
+      setResourceSharingError(typeof error === "string" ? error : "Could not leave the cluster. Your membership has been kept so you can retry.");
+    } finally {
+      setLeavingCluster(false);
+    }
+  };
+
   const reportingMembers = clusterMembers.filter((device) => device.status === "active" && device.resource_snapshot);
   const goHome = () => setScreen("overview");
   const openResources = () => {
@@ -596,6 +593,11 @@ function App() {
                   </span>
                 </label>
                 <p>Only CPU, memory, system-disk and supported network counters are shared. This does not allow remote control or access to your files.</p>
+                <div className="resource-sharing-actions">
+                  <button className="button button--secondary device-action-button" disabled={leavingCluster || resourceSharingLoading} onClick={() => void leaveCluster()}>
+                    {leavingCluster ? "Leaving cluster…" : "Leave this cluster"}
+                  </button>
+                </div>
                 {resourceSharingError && <div className="resource-inline-error" role="alert">{resourceSharingError}</div>}
               </section>
             )}
