@@ -12,11 +12,11 @@ The Linux DEB and Windows MSI installers package the matching native node agent.
 
 The Resources screen displays real local CPU, memory, system-volume and detected GPU hardware details. Linux also reports cumulative network byte counters; Windows currently marks network counters unavailable. GPU inventory reports adapter model/vendor and PCI identity, with driver/VRAM details only when reliable operating-system or NVIDIA tools expose them. It does not indicate GPU workload readiness or utilization. A joined computer may explicitly opt in to share resource snapshots with the cluster owner. This setting is off by default on every joining computer. Opted-in reports are sent every 30 seconds over the member's TLS client-certificate connection and are shown separately per computer in the controller's Resources screen. They are not combined, pooled or treated as reserved compute capacity.
 
-The foundation branch passed the 8 December 2026 automated Linux and Windows agent, frontend, DEB and MSI CI jobs. The audit-fix branch adds membership recovery, voluntary leave, frontend helper tests and dependency lockfile generation; it requires its own successful CI run before these changes are build-verified.
+The main branch contains the Phase 1 foundation and audit fixes. The distributed-worker prototype branch adds an end-to-end CPU-only task path: a member must opt in, the controller records that policy over mTLS, opted-in workers pull allow-listed tasks, and a persistent controller queue tracks leases, retries, cancellation and independently verified results. The desktop Workloads screen currently offers a deterministic matrix-multiply benchmark (size 8–128) so the LAN job protocol can be tested without arbitrary code execution. See [the workload prototype guide](docs/WORKLOAD-QUEUE-PROTOTYPE.md).
 
-Physical two-computer acceptance testing, real-device confirmation of Windows NTFS ACL behavior, sign-in startup behavior, and reconnect/firewall edge cases remain before calling the LAN milestone production-ready. A member can explicitly leave through an mTLS-authenticated controller revocation; an explicit pinned-controller rejection retires the matching protected local membership.
+The workload prototype has not yet passed its own CI run or physical two-computer acceptance testing. Real-device confirmation of Linux cgroups/Windows Job Objects, Windows NTFS ACL behavior, sign-in startup behavior, and reconnect/firewall edge cases remains before calling the LAN/compute milestone production-ready. A member can explicitly leave through an mTLS-authenticated controller revocation; an explicit pinned-controller rejection retires the matching protected local membership.
 
-Not implemented: shared storage/file transfer, CPU/GPU workload pooling, resource scheduling/enforcement, distributed workload execution, arbitrary remote shell, storage replication, and controller failover. GPU inventory is hardware discovery only, not GPU execution. No fake device metrics are displayed.
+Not implemented: hard OS-level CPU/RAM enforcement, GPU task execution and utilization telemetry, content-addressed model/checkpoint transfer, distributed model training/gradient synchronization, arbitrary remote shell, storage replication, and controller failover. GPU inventory is hardware discovery only, not GPU execution. No fake device metrics are displayed.
 
 ## Layout
 
@@ -30,6 +30,7 @@ Not implemented: shared storage/file transfer, CPU/GPU workload pooling, resourc
 - `docs/DEVELOPMENT-SETUP.md` — Developer prerequisites.
 - docs/ARCHITECTURE-AS-BUILT.md — Implemented architecture and boundaries.
 - docs/DISTRIBUTED-COMPUTE-ROADMAP.md — Authenticated distributed workloads and LLM training roadmap.
+- docs/WORKLOAD-QUEUE-PROTOTYPE.md — How to opt in and validate the first CPU worker workflow.
 - docs/PHYSICAL-ACCEPTANCE-REPORT.md — Real-device test evidence template.
 - tests/ — Automated tests for pure frontend helpers.
 
@@ -66,4 +67,4 @@ The local API binds only to `127.0.0.1:38291` and requires the generated per-use
 - CPU, RAM and GPU remain per-device; they are not transparently pooled.
 - Mark a feature complete only after builds and relevant physical Windows/Linux acceptance tests pass.
 
-Audit-fix work is developed on fix/foundation-audit-completion and proposed for review before merging into main. Physical acceptance and distributed compute remain gated by tests documented in docs/.
+The current distributed-worker implementation is on feat/distributed-worker-prototype pending CI and review. Do not treat successful software CI as a substitute for physical multi-device testing documented in docs/.
