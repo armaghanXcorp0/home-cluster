@@ -128,6 +128,7 @@ type persistedState struct {
 	WorkloadTasks map[string]workload.Task `json:"workload_tasks,omitempty"`
 	ComputePolicies map[string]workload.Policy `json:"compute_policies,omitempty"`
 	ControllerComputePolicy *workload.Policy `json:"controller_compute_policy,omitempty"`
+	TrainingRuns map[string]TrainingRun `json:"training_runs,omitempty"`
 }
 
 type Authority struct {
@@ -147,6 +148,7 @@ type Authority struct {
 	computePolicies map[string]workload.Policy
 	controllerComputePolicy workload.Policy
 	controllerComputePolicySet bool
+	trainingRuns map[string]TrainingRun
 	statePath      string
 	now            func() time.Time
 }
@@ -179,6 +181,7 @@ func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
 		memberNames: make(map[string]string),
 		workloadTasks: make(map[string]workload.Task),
 		computePolicies: make(map[string]workload.Policy),
+		trainingRuns: make(map[string]TrainingRun),
 		now:            time.Now,
 	}
 }
