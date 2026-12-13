@@ -432,7 +432,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		writeJSON(w, map[string]any{"tasks": authority.ListWorkloadTasks()})
 	case http.MethodPost:
-		r.Body = http.MaxBytesReader(w, r.Body, workload.MaxPayloadBytes+4<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, workload.MaxPayloadBytes+(4<<10))
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		var request struct {
