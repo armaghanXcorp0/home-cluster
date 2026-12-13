@@ -97,3 +97,53 @@ func TestFailedTrainingBatchCanBeRetriedWithoutAdvancingModel(t *testing.T) {
 
 func jsonUnmarshal(data []byte, target any) error { return json.Unmarshal(data,target) }
 func trainingModelDigest(model trainingcore.Model) (string,error) { return trainingcore.ModelDigest(model) }
+
+
+func TestEachTrainingRankIsClaimedByADistinctOnlineDevice(t *testing.T) {
+	authority, err := NewAuthority("rank-per-device-test")
+	if err != nil { t.Fatal(err) }
+	policy := workload.Policy{Enabled:true,CPUWorkers:2,MemoryLimitBytes:64<<20}
+	if err := authority.SetControllerComputePolicy(policy); err != nil { t.Fatal(err) }
+
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	publicKey, privateKey, err := GenerateDeviceIdentity()
+	if err != nil { t.Fatal(err) }
+	proof, err := BuildProof(invitation,"member-worker",privateKey)
+	if err != nil { t.Fatal(err) }
+	pending, err := authority.RequestPairing(PairingRequest{
+		InvitationID:invitation.ID, ClusterID:invitation.ClusterID, Token:invitation.Token,
+		DeviceID:"member-worker", DeviceName:"Second training worker",
+		DevicePublicKey:publicKey, ProofSignature:proof,
+	})
+	if err != nil { t.Fatal(err) }
+	if _, err := authority.ApprovePending(pending.RequestID); err != nil { t.Fatal(err) }
+	if err := authority.SetMemberComputePolicy("member-worker",policy); err != nil { t.Fatal(err) }
+	if !authority.MarkSeen("member-worker") { t.Fatal("approved member could not be marked online") }
+
+	authority.checkpointSaver = func(TrainingRun) (string,error) { return strings.Repeat("b",64),nil }
+	if got:=authority.TrainingWorkerCount(); got!=2 { t.Fatalf("online opted-in worker count = %d, want 2",got) }
+	_, tasks, err := authority.QueueTinyByteLMTrainingStep("two-computers",11,[]byte("two computers train the model together"),2)
+	if err!=nil { t.Fatal(err) }
+	if len(tasks)!=2 { t.Fatalf("queued %d ranks, want 2",len(tasks)) }
+
+	controllerTask, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{CPUWorkers:2,MemoryLimitBytes:64<<20})
+	if err!=nil || controllerTask==nil { t.Fatalf("controller could not claim first rank: task=%v err=%v",controllerTask,err) }
+	controllerResult, err := workload.Execute(context.Background(),*controllerTask,policy)
+	if err!=nil { t.Fatal(err) }
+	if err:=authority.CompleteControllerWorkloadTask(controllerTask.ID,workload.Completion{Result:controllerResult});err!=nil { t.Fatal(err) }
+
+	// One computer may not take another rank from the same global step.
+	repeat, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{CPUWorkers:2,MemoryLimitBytes:64<<20})
+	if err!=nil { t.Fatal(err) }
+	if repeat!=nil { t.Fatalf("controller claimed multiple ranks in one step: %+v",repeat) }
+
+	memberTask, err := authority.ClaimWorkloadTask("member-worker",workload.ClaimRequest{CPUWorkers:2,MemoryLimitBytes:64<<20})
+	if err!=nil || memberTask==nil { t.Fatalf("second computer could not claim remaining rank: task=%v err=%v",memberTask,err) }
+	memberResult, err := workload.Execute(context.Background(),*memberTask,policy)
+	if err!=nil { t.Fatal(err) }
+	if err:=authority.CompleteWorkloadTask("member-worker",memberTask.ID,workload.Completion{Result:memberResult});err!=nil { t.Fatal(err) }
+
+	run:=authority.ListTrainingRuns()[0]
+	if run.Status!=trainingRunReady || run.CompletedSteps!=1 { t.Fatalf("two-device training step did not commit: %+v",run) }
+}
