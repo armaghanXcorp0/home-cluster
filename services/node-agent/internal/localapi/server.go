@@ -556,7 +556,7 @@ func (s *Server) handleTrainingRuns(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet { w.Header().Set("Allow",http.MethodGet); http.Error(w,"method not allowed",http.StatusMethodNotAllowed); return }
 	authority, err := s.PairingAuthority()
 	if err != nil { http.Error(w,"create a cluster on this computer before viewing training runs",http.StatusConflict); return }
-	writeJSON(w,map[string]any{"runs":authority.ListTrainingRuns()})
+	writeJSON(w,map[string]any{"runs":authority.ListTrainingRuns(),"online_opted_in_workers":authority.TrainingWorkerCount()})
 }
 
 func (s *Server) handleComputePolicy(w http.ResponseWriter, r *http.Request) {
