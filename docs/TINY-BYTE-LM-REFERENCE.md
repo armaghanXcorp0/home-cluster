@@ -53,12 +53,18 @@ The tests cover deterministic initialization and model digests, exact adjacent-p
 
 Passing these tests proves only the in-process reference math. It does not prove multi-PC transport, crash recovery, Windows/PyTorch compatibility, GPU support or performance scaling.
 
+## Checkpoint codec
+
+The trainingcore package also defines a bounded, versioned checkpoint envelope. EncodeCheckpoint and DecodeCheckpoint validate the model digest, dataset and tokenizer digests, runner version, committed step, rank count, data cursor and SGD settings. The payload has its own SHA-256 and unknown JSON fields are rejected.
+
+The codec produces bytes that can be stored as a checkpoint artifact using the existing artifact store. It does not yet write checkpoints automatically at every committed step, restore an interrupted coordinator, or replay/validate worker state; those are still required for crash recovery.
+
 ## Required next integrations
 
 1. Add a fixed, versioned training runner; never accept arbitrary uploaded scripts.
 2. Add immutable run specifications pinned to dataset, tokenizer, model and runner digests.
 3. Carry gradients over the existing authenticated mTLS member transport with bounded binary serialization and per-rank leases.
-4. Persist an optimizer/model checkpoint atomically after each committed global step and restore it after interruption.
+4. Connect the verified checkpoint codec to artifact storage, persist each committed global step atomically, and restore the coordinator and worker cursors after interruption.
 5. Prove two physical nodes match this reference within a documented numeric tolerance before enabling GPU or model/tensor parallel modes.
 
 ## Hardware note
