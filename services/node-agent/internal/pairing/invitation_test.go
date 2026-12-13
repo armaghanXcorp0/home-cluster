@@ -1,0 +1,243 @@
+package pairing
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func newDevice(t *testing.T, invitation Invitation, deviceID string) (PairingRequest, ed25519.PublicKey) {
+	t.Helper()
+	public, private, err := GenerateDeviceIdentity()
+	if err != nil { t.Fatal(err) }
+	proof, err := BuildProof(invitation, deviceID, private)
+	if err != nil { t.Fatal(err) }
+	return PairingRequest{
+		InvitationID: invitation.ID, ClusterID: invitation.ClusterID, Token: invitation.Token,
+		DeviceID: deviceID, DeviceName: "Test computer", DevicePublicKey: public, ProofSignature: proof,
+	}, public
+}
+
+func TestInvitationSignatureAndTrustVerification(t *testing.T) {
+	authority, err := NewAuthority("cluster-test")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	if err := VerifyInvitation(invitation, authority.PublicKey(), time.Now()); err != nil {
+		t.Fatalf("VerifyInvitation() error = %v", err)
+	}
+	wrongAuthority, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil { t.Fatal(err) }
+	if err := VerifyInvitation(invitation, wrongAuthority, time.Now()); err == nil {
+		t.Fatal("invitation signed by another authority must be rejected")
+	}
+	tampered := invitation
+	tampered.Token = "tampered-token"
+	if err := VerifyInvitation(tampered, authority.PublicKey(), time.Now()); err == nil {
+		t.Fatal("tampered invitation must be rejected")
+	}
+}
+
+func TestPairingRequiresExplicitOwnerApproval(t *testing.T) {
+	authority, err := NewAuthority("cluster-test")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	request, devicePublic := newDevice(t, invitation, "device-test")
+	pending, err := authority.RequestPairing(request)
+	if err != nil { t.Fatalf("RequestPairing() error = %v", err) }
+	if authority.IsDeviceActive("device-test") {
+		t.Fatal("device must not be trusted before owner approval")
+	}
+	list := authority.ListPendingRequests()
+	if len(list) != 1 || list[0].RequestID != pending.RequestID {
+		t.Fatalf("pending requests = %+v", list)
+	}
+
+	result, err := authority.ApprovePending(pending.RequestID)
+	if err != nil { t.Fatalf("ApprovePending() error = %v", err) }
+	if !authority.IsDeviceActive("device-test") {
+		t.Fatal("approved device should be active")
+	}
+	members := authority.ListMembers()
+	if len(members) != 1 || members[0].DeviceName != "Test computer" {
+		t.Fatalf("approved member display name was not retained: %+v", members)
+	}
+	roots := x509.NewCertPool()
+	root, err := x509.ParseCertificate(result.AuthorityDER)
+	if err != nil { t.Fatal(err) }
+	roots.AddCert(root)
+	leaf, err := x509.ParseCertificate(result.CertificateDER)
+	if err != nil { t.Fatal(err) }
+	if err := leaf.CheckSignatureFrom(root); err != nil { t.Fatalf("membership cert is not signed by authority: %v", err) }
+	if !devicePublic.Equal(leaf.PublicKey) { t.Fatal("member cert key does not match joining device key") }
+
+	if _, err := authority.ApprovePending(pending.RequestID); err == nil {
+		t.Fatal("approval request must be one-time")
+	}
+	if err := authority.RevokeDevice("device-test"); err != nil { t.Fatalf("RevokeDevice() error = %v", err) }
+	if authority.IsDeviceActive("device-test") { t.Fatal("revoked device must no longer be active") }
+}
+
+func TestRejectPendingRequest(t *testing.T) {
+	authority, err := NewAuthority("cluster-test")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	request, _ := newDevice(t, invitation, "device-rejected")
+	pending, err := authority.RequestPairing(request)
+	if err != nil { t.Fatal(err) }
+	if err := authority.RejectPending(pending.RequestID); err != nil { t.Fatal(err) }
+	if len(authority.ListPendingRequests()) != 0 { t.Fatal("rejected request must be removed") }
+	if authority.IsDeviceActive("device-rejected") { t.Fatal("rejected device must not be active") }
+}
+
+func TestExpiredInvitationAndPendingRequest(t *testing.T) {
+	authority, err := NewAuthority("cluster-test")
+	if err != nil { t.Fatal(err) }
+	now := time.Now().UTC()
+	authority.now = func() time.Time { return now }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	authority.now = func() time.Time { return invitation.ExpiresAtUTC.Add(time.Second) }
+	request, _ := newDevice(t, invitation, "device-expired")
+	if _, err := authority.RequestPairing(request); err == nil { t.Fatal("expired invitation must be rejected") }
+}
+
+func TestPersistedAuthorityRetainsPendingInvitationsAndMembership(t *testing.T) {
+	dir := t.TempDir()
+	private, err := filepath.Abs(filepath.Join(dir, "authority.key"))
+	if err != nil { t.Fatal(err) }
+	authority, err := NewAuthority("cluster-persist")
+	if err != nil { t.Fatal(err) }
+	if err := os.WriteFile(private, authority.private, 0o600); err != nil { t.Fatal(err) }
+	authority.statePath = private + ".state.json"
+
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	request, _ := newDevice(t, invitation, "persisted-device")
+	pending, err := authority.RequestPairing(request)
+	if err != nil { t.Fatal(err) }
+
+	reloaded, err := LoadAuthority("cluster-persist", private)
+	if err != nil { t.Fatal(err) }
+	if len(reloaded.ListPendingRequests()) != 1 { t.Fatal("pending request was not restored") }
+	if _, err := reloaded.ApprovePending(pending.RequestID); err != nil { t.Fatal(err) }
+
+	reloadedAgain, err := LoadAuthority("cluster-persist", private)
+	if err != nil { t.Fatal(err) }
+	if !reloadedAgain.IsDeviceActive("persisted-device") { t.Fatal("approved membership was not restored") }
+	persistedMembers := reloadedAgain.ListMembers()
+	if len(persistedMembers) != 1 || persistedMembers[0].DeviceName != "Test computer" {
+		t.Fatalf("persisted member name was not restored: %+v", persistedMembers)
+	}
+	if err := reloadedAgain.RevokeDevice("persisted-device"); err != nil { t.Fatal(err) }
+
+	lastLoad, err := LoadAuthority("cluster-persist", private)
+	if err != nil { t.Fatal(err) }
+	if lastLoad.IsDeviceActive("persisted-device") { t.Fatal("revocation was not restored") }
+}
+
+
+func TestEnrollmentServerCertificateIsPinnedToClusterAuthority(t *testing.T) {
+	authority, err := NewAuthority("tls-cluster")
+	if err != nil { t.Fatal(err) }
+
+	certificate, err := authority.ServerCertificate([]string{"host-one", "host-one.local"})
+	if err != nil { t.Fatalf("ServerCertificate() error = %v", err) }
+	rawCerts := certificate.Certificate
+	if err := VerifyServerCertificate(rawCerts, authority.PublicKey(), "host-one.local", time.Now()); err != nil {
+		t.Fatalf("VerifyServerCertificate() error = %v", err)
+	}
+	if err := VerifyServerCertificate(rawCerts, authority.PublicKey(), "attacker.local", time.Now()); err == nil {
+		t.Fatal("certificate must not authenticate for a different hostname")
+	}
+
+	other, err := NewAuthority("other-cluster")
+	if err != nil { t.Fatal(err) }
+	if err := VerifyServerCertificate(rawCerts, other.PublicKey(), "host-one.local", time.Now()); err == nil {
+		t.Fatal("certificate signed by another cluster authority must be rejected")
+	}
+}
+
+func TestInvitationCarriesSignedEnrollmentEndpoint(t *testing.T) {
+	authority, err := NewAuthority("endpoint-cluster")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitationWithEndpoints("host-one.local", []string{"192.168.1.15", "10.0.0.8"}, 38292)
+	if err != nil { t.Fatal(err) }
+	if invitation.Endpoint != "host-one.local" || invitation.Port != 38292 || len(invitation.Endpoints) != 2 {
+		t.Fatalf("unexpected invitation endpoint: %+v", invitation)
+	}
+	if err := VerifyInvitation(invitation, authority.PublicKey(), time.Now()); err != nil {
+		t.Fatalf("signed endpoints should verify: %v", err)
+	}
+	tampered := invitation
+	tampered.Endpoints = []string{"192.168.1.99"}
+	if err := VerifyInvitation(tampered, authority.PublicKey(), time.Now()); err == nil {
+		t.Fatal("modified invitation fallback address must invalidate signature")
+	}
+	tampered = invitation
+	tampered.Endpoints = []string{"8.8.8.8"}
+	if err := VerifyInvitation(tampered, authority.PublicKey(), time.Now()); err == nil {
+		t.Fatal("public IP must not be accepted as a private LAN fallback")
+	}
+	tampered = invitation
+	tampered.ExpiresAtUTC = tampered.CreatedAtUTC
+	if err := VerifyInvitation(tampered, authority.PublicKey(), time.Now()); err == nil {
+		t.Fatal("invitation with a non-positive validity period must be rejected")
+	}
+}
+
+func TestEnrollmentServerCertificateIncludesPrivateLANIPAddresses(t *testing.T) {
+	authority, err := NewAuthority("ip-san-cluster")
+	if err != nil { t.Fatal(err) }
+	certificate, err := authority.ServerCertificate([]string{"controller.local", "192.168.10.25", "10.0.0.8"})
+	if err != nil { t.Fatal(err) }
+	if err := VerifyServerCertificate(certificate.Certificate, authority.PublicKey(), "192.168.10.25", time.Now()); err != nil {
+		t.Fatalf("private IPv4 SAN should verify: %v", err)
+	}
+	if err := VerifyServerCertificate(certificate.Certificate, authority.PublicKey(), "10.0.0.8", time.Now()); err != nil {
+		t.Fatalf("additional interface IP SAN should verify: %v", err)
+	}
+	if err := VerifyServerCertificate(certificate.Certificate, authority.PublicKey(), "192.168.10.99", time.Now()); err == nil {
+		t.Fatal("unlisted private IP must not verify")
+	}
+}
+
+func TestMemberHeartbeatOnlineStateAndRevocation(t *testing.T) {
+	authority, err := NewAuthority("heartbeat-cluster")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	publicKey, privateKey, err := GenerateDeviceIdentity()
+	if err != nil { t.Fatal(err) }
+	proof, err := BuildProof(invitation, "heartbeat-device", privateKey)
+	if err != nil { t.Fatal(err) }
+	pending, err := authority.RequestPairing(PairingRequest{
+		InvitationID: invitation.ID,
+		ClusterID: invitation.ClusterID,
+		Token: invitation.Token,
+		DeviceID: "heartbeat-device",
+		DeviceName: "Heartbeat computer",
+		DevicePublicKey: publicKey,
+		ProofSignature: proof,
+	})
+	if err != nil { t.Fatal(err) }
+	if _, err := authority.ApprovePending(pending.RequestID); err != nil { t.Fatal(err) }
+
+	if !authority.MarkSeen("heartbeat-device") { t.Fatal("approved member heartbeat should be accepted") }
+	members := authority.ListMembers()
+	if len(members) != 1 || !members[0].Online || members[0].LastSeenUTC == nil {
+		t.Fatalf("member should be online after heartbeat: %+v", members)
+	}
+	if err := authority.RevokeDevice("heartbeat-device"); err != nil { t.Fatal(err) }
+	if authority.MarkSeen("heartbeat-device") { t.Fatal("revoked member heartbeat must be rejected") }
+	members = authority.ListMembers()
+	if len(members) != 1 || members[0].Online || members[0].Status != "revoked" {
+		t.Fatalf("revoked member should be offline: %+v", members)
+	}
+}

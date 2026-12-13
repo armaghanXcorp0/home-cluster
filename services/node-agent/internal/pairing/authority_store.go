@@ -1,0 +1,119 @@
+package pairing
+
+import (
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
+)
+
+func NewAuthorityFromPrivateKey(clusterID string, privateKey ed25519.PrivateKey) (*Authority, error) {
+	if clusterID == "" || len(clusterID) > 128 {
+		return nil, errors.New("cluster ID must contain between 1 and 128 characters")
+	}
+	if len(privateKey) != ed25519.PrivateKeySize {
+		return nil, errors.New("cluster authority private key has an invalid length")
+	}
+	return newAuthority(clusterID, privateKey), nil
+}
+
+func LoadAuthority(clusterID, privateKeyPath string) (*Authority, error) {
+	info, err := os.Lstat(privateKeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("inspect persisted cluster authority: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("cluster authority key path is not a regular file")
+	}
+	if err := securefile.CheckPrivateFile(privateKeyPath, info); err != nil { return nil, err }
+	privateKey, err := os.ReadFile(privateKeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("read persisted cluster authority: %w", err)
+	}
+	authority, err := NewAuthorityFromPrivateKey(clusterID, ed25519.PrivateKey(privateKey))
+	if err != nil {
+		return nil, err
+	}
+	authority.statePath = privateKeyPath + ".state.json"
+	if err := authority.loadState(); err != nil {
+		return nil, err
+	}
+	return authority, nil
+}
+
+func (a *Authority) loadState() error {
+	info, err := os.Lstat(a.statePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil { return fmt.Errorf("inspect pairing state: %w", err) }
+	if !info.Mode().IsRegular() { return errors.New("pairing state path is not a regular file") }
+	if err := securefile.CheckPrivateFile(a.statePath, info); err != nil { return err }
+	raw, err := os.ReadFile(a.statePath)
+	if err != nil { return fmt.Errorf("read pairing state: %w", err) }
+	var state persistedState
+	if err := json.Unmarshal(raw, &state); err != nil { return fmt.Errorf("decode pairing state: %w", err) }
+	for id, item := range state.PendingInvitations {
+		hash, err := hex.DecodeString(item.TokenHash)
+		if err != nil || len(hash) != 32 { return fmt.Errorf("pairing invitation %q has invalid token hash", id) }
+		var tokenHash [32]byte
+		copy(tokenHash[:], hash)
+		if time.Now().Before(item.Expires) { a.pending[id] = pendingInvitation{tokenHash: tokenHash, expires: item.Expires} }
+	}
+	for id, item := range state.PendingRequests {
+		hash, err := hex.DecodeString(item.TokenHash)
+		if err != nil || len(hash) != 32 { return fmt.Errorf("pairing request %q has invalid token hash", id) }
+		if len(item.DevicePublicKey) != ed25519.PublicKeySize { return fmt.Errorf("pairing request %q has invalid device key", id) }
+		var tokenHash [32]byte
+		copy(tokenHash[:], hash)
+		if time.Now().Before(item.Expires) {
+			a.pendingRequest[id] = pendingDeviceRequest{
+				deviceID: item.DeviceID, deviceName: item.DeviceName,
+				devicePublicKey: append(ed25519.PublicKey(nil), item.DevicePublicKey...),
+				tokenHash: tokenHash, requestedAt: item.RequestedAt, expires: item.Expires,
+			}
+		}
+	}
+	for id, done := range state.Completed {
+		hash, err := hex.DecodeString(done.TokenHash)
+		if err != nil || len(hash) != 32 { return fmt.Errorf("completed pairing request %q has invalid token hash", id) }
+		if time.Now().Before(done.Expires) {
+			var tokenHash [32]byte
+			copy(tokenHash[:], hash)
+			a.completed[id] = completedRequest{tokenHash: tokenHash, status: done.Status, certificate: done.Certificate, expires: done.Expires}
+		}
+	}
+	for id, member := range state.Members {
+		if member.ClusterID != a.clusterID || member.DeviceID != id { return fmt.Errorf("membership record %q does not match this cluster", id) }
+		a.members[id] = member
+	}
+	for id, name := range state.MemberNames {
+		if _, exists := a.members[id]; !exists { continue }
+		if len(name) == 0 || len(name) > MaxDeviceNameBytes { return fmt.Errorf("member %q has an invalid display name", id) }
+		a.memberNames[id] = name
+	}
+	for id, revoked := range state.Revoked { if revoked { a.revoked[id] = true } }
+	for id, snapshot := range state.ResourceSnapshots {
+		if _, exists := a.members[id]; !exists || a.revoked[id] { continue }
+		if err := resources.ValidateSnapshotValues(snapshot); err != nil {
+			return fmt.Errorf("member %q has invalid stored resource data: %w", id, err)
+		}
+		a.resourceSnapshots[id] = snapshot
+	}
+	return nil
+}
+
+func (a *Authority) SetStatePath(path string) error {
+	if path == "" { return errors.New("pairing state path is required") }
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.statePath = filepath.Clean(path)
+	return a.saveLocked()
+}

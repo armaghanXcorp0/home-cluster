@@ -1,0 +1,1033 @@
+import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { BrandMark, StatusDot } from "./shared";
+import { formatBytes, formatPercent } from "./lib/format.js";
+import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
+
+type Screen = "overview" | "create" | "join" | "devices" | "resources";
+type GPUDevice = { name: string; vendor: string; device_id?: string; bus_id?: string; driver?: string; driver_version?: string; vram_total_bytes?: number; detection_source: string };
+type ResourceSnapshot = {
+  collected_at_utc: string;
+  cpu: { utilization_percent: number; logical_processors: number };
+  memory: { total_bytes: number; available_bytes: number; used_bytes: number; used_percent: number };
+  disks: Array<{ name: string; mount_point: string; filesystem?: string; total_bytes: number; free_bytes: number; available_bytes: number; used_bytes: number; used_percent: number }>;
+  network: { available: boolean; interface_count: number; received_bytes: number; sent_bytes: number } | null;
+  gpus?: GPUDevice[];
+  warnings: string[];
+};
+type PairingInvitation = { id: string; cluster_id: string; token: string; created_at_utc: string; expires_at_utc: string; authority_public_key: string; signature: string; endpoint: string; endpoints?: string[]; port: number };
+type PendingDevice = { request_id: string; device_id: string; device_name: string; requested_at_utc: string; expires_at_utc: string };
+type MemberDevice = { device_id: string; device_name?: string; status: string; online?: boolean; last_seen_utc?: string; resource_snapshot?: ResourceSnapshot | null };
+type ResourceSharingState = { is_member: boolean; enabled: boolean };
+type JoinResult = { status: string; request_id?: string; cluster_id?: string; device_id?: string; device_name?: string };
+type AgentHealth = { status: string; protocol: string; agent_version: string; server_time_utc: string };
+type HostInventory = { hostname: string; operating_system: string; architecture: string; logical_processors: number; collected_at_utc: string };
+type ClusterMetadata = { id: string; name: string; controller_id: string; created_at_utc: string };
+type ClusterState = { configured: boolean; cluster: ClusterMetadata | null };
+type NearbyCandidate = { instance: string; host_name: string; port: number; cluster_id?: string; addresses: string[] };
+type ControllerConnection = { status: string; cluster_id: string; endpoint: string; checked_at_utc: string };
+
+function App() {
+  const [screen, setScreen] = useState<Screen>("overview");
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [autostartLoading, setAutostartLoading] = useState(true);
+  const [autostartError, setAutostartError] = useState("");
+  const [clusterName, setClusterName] = useState("My HomeCluster");
+  const [showCreateReview, setShowCreateReview] = useState(false);
+  const [inviteCode, setInviteCode] = useState("");
+  const [agentState, setAgentState] = useState<"unknown" | "checking" | "connected" | "unavailable">("unknown");
+  const [agentHost, setAgentHost] = useState<HostInventory | null>(null);
+  const [agentVersion, setAgentVersion] = useState("");
+  const [agentError, setAgentError] = useState("");
+  const [clusterState, setClusterState] = useState<ClusterState | null>(null);
+  const [creatingCluster, setCreatingCluster] = useState(false);
+  const [createError, setCreateError] = useState("");
+  const [pairingInvite, setPairingInvite] = useState<PairingInvitation | null>(null);
+  const [pendingDevices, setPendingDevices] = useState<PendingDevice[]>([]);
+  const [memberDevices, setMemberDevices] = useState<MemberDevice[]>([]);
+  const [pairingError, setPairingError] = useState("");
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const [joinName, setJoinName] = useState("This computer");
+  const [joinTrusted, setJoinTrusted] = useState(false);
+  const [joinResult, setJoinResult] = useState<JoinResult | null>(null);
+  const [joinError, setJoinError] = useState("");
+  const [joining, setJoining] = useState(false);
+  const [checkingJoin, setCheckingJoin] = useState(false);
+  const [nearbyCandidates, setNearbyCandidates] = useState<NearbyCandidate[]>([]);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState("");
+  const [controllerConnection, setControllerConnection] = useState<ControllerConnection | null>(null);
+  const [checkingController, setCheckingController] = useState(false);
+  const [controllerError, setControllerError] = useState("");
+  const [resourceSnapshot, setResourceSnapshot] = useState<ResourceSnapshot | null>(null);
+  const [resourceLoading, setResourceLoading] = useState(false);
+  const [resourceError, setResourceError] = useState("");
+  const [clusterMembers, setClusterMembers] = useState<MemberDevice[]>([]);
+  const [resourceSharingIsMember, setResourceSharingIsMember] = useState(false);
+  const [resourceSharingEnabled, setResourceSharingEnabledState] = useState(false);
+  const [resourceSharingLoading, setResourceSharingLoading] = useState(false);
+  const [resourceSharingError, setResourceSharingError] = useState("");
+  const [leavingCluster, setLeavingCluster] = useState(false);
+
+  const refreshResources = useCallback(async () => {
+    if (agentState !== "connected") {
+      setResourceError("Connect the local HomeCluster agent to view this computer's resources.");
+      return;
+    }
+    setResourceLoading(true);
+    setResourceError("");
+    try {
+      const snapshot = await invoke<ResourceSnapshot>("agent_resources");
+      setResourceSnapshot(snapshot);
+      try {
+        const sharing = await invoke<ResourceSharingState>("get_resource_sharing_state");
+        setResourceSharingIsMember(sharing.is_member);
+        setResourceSharingEnabledState(sharing.enabled);
+        if (!sharing.is_member) setResourceSharingError("");
+      } catch {
+        setResourceSharingError("Could not refresh the resource-sharing preference.");
+      }
+      if (clusterState?.configured) {
+        try {
+          const response = await invoke<{ devices: MemberDevice[] }>("list_pairing_devices");
+          setClusterMembers(response.devices ?? []);
+        } catch {
+          setClusterMembers([]);
+        }
+      }
+    } catch (error) {
+      setResourceError(typeof error === "string" ? error : "Could not read this computer's resource measurements.");
+    } finally {
+      setResourceLoading(false);
+    }
+  }, [agentState, clusterState?.configured]);
+
+  useEffect(() => {
+    if (screen !== "resources") return;
+    void refreshResources();
+    const timer = window.setInterval(() => void refreshResources(), 5000);
+    return () => window.clearInterval(timer);
+  }, [screen, refreshResources]);
+
+  const checkAgent = async () => {
+    setAgentState("checking");
+    setAgentError("");
+    try {
+      await invoke<string>("ensure_agent_running");
+      const health = await invoke<AgentHealth>("agent_health");
+      const inventory = await invoke<HostInventory>("agent_inventory");
+      const localCluster = await invoke<ClusterState>("get_cluster");
+      try {
+        const sharing = await invoke<ResourceSharingState>("get_resource_sharing_state");
+        setResourceSharingIsMember(sharing.is_member);
+        setResourceSharingEnabledState(sharing.enabled);
+        setResourceSharingError("");
+      } catch {
+        setResourceSharingIsMember(false);
+        setResourceSharingEnabledState(false);
+        setResourceSharingError("Could not read the resource-sharing preference.");
+      }
+      if (health.status !== "ok" || health.protocol !== "homecluster.local.v1") {
+        throw new Error("The local agent returned an incompatible status.");
+      }
+      setAgentVersion(health.agent_version);
+      setAgentHost(inventory);
+      setClusterState(localCluster);
+      setAgentState("connected");
+    } catch (error) {
+      setAgentHost(null);
+      setAgentState("unavailable");
+      setAgentError(typeof error === "string" ? error : "Agent is not available. Start the local HomeCluster agent and try again.");
+    }
+  };
+
+  useEffect(() => {
+    void checkAgent();
+  }, []);
+
+  useEffect(() => {
+    void isAutostartEnabled()
+      .then(setAutostartEnabled)
+      .catch(() => setAutostartError("Could not read the sign-in startup setting on this computer."))
+      .finally(() => setAutostartLoading(false));
+  }, []);
+
+  const updateAutostart = async (enabled: boolean) => {
+    setAutostartLoading(true);
+    setAutostartError("");
+    try {
+      if (enabled) {
+        await enableAutostart();
+      } else {
+        await disableAutostart();
+      }
+      const actualSetting = await isAutostartEnabled();
+      setAutostartEnabled(actualSetting);
+      if (actualSetting !== enabled) {
+        throw new Error("The operating system did not apply the requested startup setting.");
+      }
+    } catch (error) {
+      setAutostartError(typeof error === "string" ? error : "Could not update the sign-in startup setting.");
+    } finally {
+      setAutostartLoading(false);
+    }
+  };
+
+  const refreshPairing = async () => {
+    setPairingError("");
+    try {
+      const [pending, members] = await Promise.all([
+        invoke<{ pending: PendingDevice[] }>("list_pairing_pending"),
+        invoke<{ devices: MemberDevice[] }>("list_pairing_devices")
+      ]);
+      setPendingDevices(pending.pending ?? []);
+      setMemberDevices(members.devices ?? []);
+    } catch (error) {
+      setPairingError(typeof error === "string" ? error : "Could not load device pairing information.");
+    }
+  };
+
+  const openDevices = async () => {
+    setScreen("devices");
+    setPairingInvite(null);
+    setInviteCopied(false);
+    await refreshPairing();
+  };
+
+  const createInvitation = async () => {
+    setPairingBusy(true);
+    setPairingError("");
+    setInviteCopied(false);
+    try {
+      const invite = await invoke<PairingInvitation>("create_pairing_invitation");
+      setPairingInvite(invite);
+    } catch (error) {
+      setPairingError(typeof error === "string" ? error : "Could not create an invitation.");
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const copyInvitation = async () => {
+    if (!pairingInvite) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(pairingInvite, null, 2));
+      setInviteCopied(true);
+    } catch {
+      setPairingError("Clipboard access was unavailable. Select and copy the invitation text manually.");
+    }
+  };
+
+  const handlePairingAction = async (action: "approve_pairing_request" | "reject_pairing_request" | "revoke_pairing_device", id: string) => {
+    setPairingBusy(true);
+    setPairingError("");
+    try {
+      await invoke(action, action === "revoke_pairing_device" ? { deviceId: id } : { requestId: id });
+      await refreshPairing();
+    } catch (error) {
+      setPairingError(typeof error === "string" ? error : "The device action could not be completed.");
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const createLocalCluster = async () => {
+    setCreatingCluster(true);
+    setCreateError("");
+    try {
+      const created = await invoke<ClusterState>("create_cluster", { name: clusterName.trim() });
+      setClusterState(created);
+      setShowCreateReview(false);
+      setScreen("overview");
+    } catch (error) {
+      setCreateError(typeof error === "string" ? error : "Cluster could not be created. Check that the local agent is running, then try again.");
+    } finally {
+      setCreatingCluster(false);
+    }
+  };
+
+  const openCreate = () => {
+    setCreateError("");
+    setClusterName("My HomeCluster");
+    setShowCreateReview(false);
+    setScreen("create");
+  };
+
+  const discoverNearby = async () => {
+    setDiscovering(true);
+    setDiscoveryError("");
+    try {
+      const result = await invoke<{ candidates: NearbyCandidate[] }>("discover_devices", { seconds: 4 });
+      setNearbyCandidates(result.candidates ?? []);
+    } catch (error) {
+      setDiscoveryError(typeof error === "string" ? error : "Could not scan the local network. Check that the agent is running and multicast discovery is allowed.");
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const checkControllerConnection = async () => {
+    setCheckingController(true);
+    setControllerError("");
+    try {
+      const result = await invoke<ControllerConnection>("get_controller_connection_status");
+      setControllerConnection(result);
+    } catch (error) {
+      setControllerConnection(null);
+      setControllerError(typeof error === "string" ? error : "The cluster controller could not be reached.");
+    } finally {
+      setCheckingController(false);
+    }
+  };
+
+  const openJoin = () => {
+    setInviteCode("");
+    setJoinName("This computer");
+    setJoinTrusted(false);
+    setJoinResult(null);
+    setJoinError("");
+    setNearbyCandidates([]);
+    setDiscoveryError("");
+    setControllerConnection(null);
+    setControllerError("");
+    setScreen("join");
+    void discoverNearby();
+  };
+
+  const submitJoin = async () => {
+    setJoining(true);
+    setJoinError("");
+    try {
+      const result = await invoke<JoinResult>("join_cluster", {
+        invitationJson: inviteCode.trim(),
+        deviceName: joinName.trim()
+      });
+      setJoinResult(result);
+    } catch (error) {
+      setJoinError(typeof error === "string" ? error : "Could not send the join request. Check the invitation and make sure both computers are on the same network.");
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  const refreshJoinStatus = async () => {
+    setCheckingJoin(true);
+    setJoinError("");
+    try {
+      const result = await invoke<JoinResult>("get_join_status");
+      setJoinResult(result);
+    } catch (error) {
+      setJoinError(typeof error === "string" ? error : "Could not check the owner's approval status.");
+    } finally {
+      setCheckingJoin(false);
+    }
+  };
+
+  const updateResourceSharing = async (enabled: boolean) => {
+    setResourceSharingLoading(true);
+    setResourceSharingError("");
+    try {
+      const result = await invoke<ResourceSharingState>("set_resource_sharing_enabled", { enabled });
+      setResourceSharingIsMember(result.is_member);
+      setResourceSharingEnabledState(result.enabled);
+    } catch (error) {
+      setResourceSharingError(typeof error === "string" ? error : "Could not update the resource-sharing setting.");
+    } finally {
+      setResourceSharingLoading(false);
+    }
+  };
+
+  const leaveCluster = async () => {
+    if (!window.confirm("Leave this cluster? The cluster owner will revoke this computer, and its saved membership credentials will be removed from this device.")) return;
+    setLeavingCluster(true);
+    setResourceSharingError("");
+    try {
+      await invoke("leave_cluster");
+      setResourceSharingIsMember(false);
+      setResourceSharingEnabledState(false);
+      setResourceSharingError("");
+      setControllerConnection(null);
+    } catch (error) {
+      setResourceSharingError(typeof error === "string" ? error : "Could not leave the cluster. Your membership has been kept so you can retry.");
+    } finally {
+      setLeavingCluster(false);
+    }
+  };
+
+  const reportingMembers = clusterMembers.filter((device) => device.status === "active" && device.resource_snapshot);
+  const goHome = () => setScreen("overview");
+  const openResources = () => {
+    setResourceError("");
+    setScreen("resources");
+  };
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <button className="brand-lockup" onClick={goHome} aria-label="HomeCluster overview">
+          <BrandMark />
+          <span className="brand-copy">
+            <strong>HomeCluster</strong>
+            <small>YOUR COMPUTERS. TOGETHER.</small>
+          </span>
+        </button>
+
+        <div className="sidebar-section-label">WORKSPACE</div>
+        <nav className="primary-nav" aria-label="Main navigation">
+          <button className={screen === "overview" ? "nav-item nav-item--active" : "nav-item"} onClick={goHome}>
+            <span className="nav-icon">⌂</span>
+            <span>Overview</span>
+          </button>
+          <button className={screen === "devices" ? "nav-item nav-item--active" : "nav-item"} disabled={!clusterState?.configured || agentState !== "connected"} onClick={() => void openDevices()} title={!clusterState?.configured ? "Create a cluster first" : "Manage invitations and paired computers"}>
+            <span className="nav-icon">▦</span>
+            <span>My computers</span>
+          </button>
+          <button className={screen === "resources" ? "nav-item nav-item--active" : "nav-item"} disabled={agentState !== "connected"} onClick={openResources} title={agentState !== "connected" ? "Connect the local agent first" : "View live resources on this computer"}>
+            <span className="nav-icon">◫</span>
+            <span>Resources</span>
+          </button>
+          <button className="nav-item" disabled title="Storage management is planned for a later Phase 1 milestone">
+            <span className="nav-icon">▤</span>
+            <span>Storage</span>
+            <span className="nav-soon">SOON</span>
+          </button>
+          <button className="nav-item" disabled title="Workloads are not implemented yet">
+            <span className="nav-icon">◈</span>
+            <span>Workloads</span>
+            <span className="nav-soon">SOON</span>
+          </button>
+        </nav>
+
+        <div className="sidebar-bottom">
+          <div className="local-card">
+            <div className="local-card-icon">⌁</div>
+            <div>
+              <strong>Local-first by design</strong>
+              <p>Your cluster is intended to work on your own network without a cloud account.</p>
+            </div>
+          </div>
+          <div className="sidebar-footer">
+            <span>FOUNDATION BUILD</span>
+            <span>v0.1.0</span>
+          </div>
+        </div>
+      </aside>
+
+      <main className="main-area">
+        <header className="topbar">
+          <div className="breadcrumb">
+            <span>HomeCluster</span>
+            <span className="breadcrumb-separator">/</span>
+            <strong>{screen === "overview" ? "Overview" : screen === "create" ? "Create a cluster" : screen === "join" ? "Join a cluster" : screen === "resources" ? "Resources" : "My computers"}</strong>
+          </div>
+          <div className="topbar-right">
+            <span className="network-label"><span className="network-pulse" /> DESKTOP · LOCAL-FIRST</span>
+            <div className="avatar">HC</div>
+          </div>
+        </header>
+
+        {screen === "overview" && (
+          <div className="page-content">
+            <section className="welcome-row">
+              <div>
+                <div className="eyebrow">YOUR PRIVATE COMPUTING SPACE</div>
+                <h1>Your computers,<br /><span>working together.</span></h1>
+                <p className="page-intro">
+                  Bring your Windows and Linux computers together on your home network.
+                  HomeCluster keeps setup simple and leaves you in control.
+                </p>
+                <div className="welcome-actions">
+                  <button className="button button--primary" onClick={openCreate}>
+                    <span className="button-plus">＋</span>
+                    Create a cluster
+                    <span className="button-arrow">→</span>
+                  </button>
+                  <button className="button button--secondary" onClick={openJoin}>
+                    Join an existing cluster
+                  </button>
+                </div>
+              </div>
+
+              <div className="hero-art" aria-hidden="true">
+                <div className="orbit orbit--one" />
+                <div className="orbit orbit--two" />
+                <div className="orbit orbit--three" />
+                <div className="hero-core">
+                  <BrandMark />
+                  <span>HOME</span>
+                  <strong>CLUSTER</strong>
+                </div>
+                <div className="orbit-node orbit-node--one"><span>PC</span></div>
+                <div className="orbit-node orbit-node--two"><span>⌘</span></div>
+                <div className="orbit-node orbit-node--three"><span>▣</span></div>
+                <div className="hero-glow" />
+              </div>
+            </section>
+
+            <section className="section-heading">
+              <div>
+                <div className="eyebrow">LIVE OVERVIEW</div>
+                <h2>This computer at a glance</h2>
+              </div>
+              <div className="not-connected"><StatusDot tone={clusterState?.configured ? "success" : "warning"} /> {clusterState?.configured ? "Cluster ready" : "Cluster not set up"}</div>
+            </section>
+
+            <section className="metric-grid" aria-label="This computer metrics">
+              <article className="metric-card">
+                <div className="metric-card-top"><span>LOCAL AGENT</span><span className="metric-icon metric-icon--blue">▦</span></div>
+                <strong className="metric-value">{agentState === "connected" ? "READY" : "—"}</strong>
+                <p>{agentState === "connected" ? "Running on this computer" : "Waiting for the node service"}</p>
+              </article>
+              <article className="metric-card">
+                <div className="metric-card-top"><span>PROCESSOR THREADS</span><span className="metric-icon metric-icon--violet">⌁</span></div>
+                <strong className="metric-value">{agentState === "connected" && agentHost ? agentHost.logical_processors : "—"}</strong>
+                <p>{agentState === "connected" ? "Logical processors on this computer" : "Unavailable until the agent connects"}</p>
+              </article>
+              <article className="metric-card">
+                <div className="metric-card-top"><span>SHARED STORAGE</span><span className="metric-icon metric-icon--teal">▤</span></div>
+                <strong className="metric-value">—</strong>
+                <p>No folders have been shared</p>
+              </article>
+            </section>
+
+            <section className="lower-grid">
+              <article className="panel setup-panel">
+                <div className="panel-heading">
+                  <div>
+                    <div className="eyebrow">GETTING STARTED</div>
+                    <h2>Build your cluster in a few steps</h2>
+                  </div>
+                  <span className="step-count">{clusterState?.configured ? "1 of 4" : "0 of 4"}</span>
+                </div>
+                <div className="setup-list">
+                  <div className="setup-step">
+                    <span className="step-number">1</span>
+                    <div><strong>{clusterState?.configured ? "Cluster created" : "Choose how to get started"}</strong><p>{clusterState?.configured ? clusterState.cluster?.name : "Create a new cluster or join one that already exists."}</p></div>
+                    {!clusterState?.configured && <span className="step-state">UP NEXT</span>}
+                  </div>
+                  <div className="setup-step setup-step--pending">
+                    <span className="step-number">2</span>
+                    <div><strong>Connect your computers</strong><p>Approve each computer before it can join.</p></div>
+                  </div>
+                  <div className="setup-step setup-step--pending">
+                    <span className="step-number">3</span>
+                    <div><strong>Choose what each computer can share</strong><p>Keep control of CPU, memory, and folders.</p></div>
+                  </div>
+                  <div className="setup-step setup-step--pending">
+                    <span className="step-number">4</span>
+                    <div><strong>Review and start your cluster</strong><p>Check the settings before anything becomes active.</p></div>
+                  </div>
+                </div>
+              </article>
+
+              <article className="panel service-panel">
+                <div className="panel-heading">
+                  <div>
+                    <div className="eyebrow">COMPUTER STATUS</div>
+                    <h2>Ready when you are</h2>
+                  </div>
+                  <span className="status-pill"><StatusDot tone={agentState === "connected" ? "success" : "warning"} /> {agentState === "connected" ? "CONNECTED" : agentState === "checking" ? "CHECKING" : "NOT CONNECTED"}</span>
+                </div>
+                <div className="service-status">
+                  <div className="service-icon">◉</div>
+                  <div>
+                    <strong>{agentState === "connected" ? agentHost?.hostname : "HomeCluster agent"}</strong>
+                    <p>{agentState === "connected" ? <>{agentHost?.operating_system} · {agentHost?.architecture} · {agentHost?.logical_processors} logical processors · Agent {agentVersion}</> : agentState === "checking" ? "Checking the local agent using the native desktop connection…" : "HomeCluster starts its bundled background service automatically. Retry the connection if your computer is still starting."}</p>
+                  </div>
+                </div>
+                <div className="service-actions"><button className="button button--secondary service-check-button" onClick={() => void checkAgent()} disabled={agentState === "checking"}>{agentState === "checking" ? "Checking…" : "Start / retry service"}</button></div>
+                {agentError && <p className="agent-error" role="status">{agentError}</p>}
+                <div className="startup-setting">
+                  <label className="startup-setting-label" htmlFor="autostart-toggle">
+                    <input id="autostart-toggle" className="startup-setting-input" type="checkbox" checked={autostartEnabled} disabled={autostartLoading} onChange={(event) => void updateAutostart(event.target.checked)} />
+                    <span className="startup-setting-copy">
+                      <strong>Start HomeCluster when I sign in</strong>
+                      <small>{autostartLoading ? "Checking this computer…" : autostartEnabled ? "Enabled on this computer." : "Off by default. Turn on to reconnect after sign-in."}</small>
+                    </span>
+                  </label>
+                  {autostartError && <p className="startup-setting-error" role="status">{autostartError}</p>}
+                </div>
+                <div className="service-footnote">
+                  <span className="info-icon">i</span>
+                  {clusterState?.configured ? "Cluster identity and signing key are saved locally. Other computers still need to pair." : agentState === "connected" ? "This computer inventory is real. Create a cluster to save this computer as its first node." : "No computer has been added and no hardware metrics are being simulated."}
+                </div>
+              </article>
+            </section>
+
+            <footer className="page-footer">
+              <span>HomeCluster is currently in its foundation stage.</span>
+              <span>Designed for your private LAN</span>
+            </footer>
+          </div>
+        )}
+
+        {screen === "resources" && (
+          <div className="page-content flow-content resources-content">
+            <button className="back-link" onClick={goHome}>← Back to overview</button>
+            <div className="flow-header">
+              <div className="eyebrow">LIVE COMPUTER MONITORING</div>
+              <h1>Resources on this computer.</h1>
+              <p>These are measurements from this computer only. They are not combined with other computers in your cluster.</p>
+            </div>
+            <div className="resource-toolbar">
+              <div>
+                <strong>{agentHost?.hostname ?? "This computer"}</strong>
+                <span>{agentHost?.operating_system ?? "Local device"} · Updates every 5 seconds</span>
+              </div>
+              <button className="button button--secondary" onClick={() => void refreshResources()} disabled={resourceLoading || agentState !== "connected"}>{resourceLoading ? "Refreshing…" : "Refresh now"}</button>
+            </div>
+            {resourceError && <div className="pairing-error" role="alert">{resourceError}</div>}
+            {resourceSharingIsMember && (
+              <section className="panel resource-sharing-panel">
+                <label className="resource-sharing-label" htmlFor="share-resource-telemetry">
+                  <input
+                    id="share-resource-telemetry"
+                    type="checkbox"
+                    checked={resourceSharingEnabled}
+                    disabled={resourceSharingLoading}
+                    onChange={(event) => void updateResourceSharing(event.target.checked)}
+                  />
+                  <span>
+                    <strong>Share this computer’s resource readings with the cluster owner</strong>
+                    <small>{resourceSharingLoading ? "Updating this computer’s setting…" : resourceSharingEnabled ? "Enabled. Fresh resource readings are sent every 30 seconds over the encrypted member connection." : "Off by default. Nothing is sent until you turn this on."}</small>
+                  </span>
+                </label>
+                <p>Only CPU, memory, system-disk and supported network counters are shared. This does not allow remote control or access to your files.</p>
+                <div className="resource-sharing-actions">
+                  <button className="button button--secondary device-action-button" disabled={leavingCluster || resourceSharingLoading} onClick={() => void leaveCluster()}>
+                    {leavingCluster ? "Leaving cluster…" : "Leave this cluster"}
+                  </button>
+                </div>
+                {resourceSharingError && <div className="resource-inline-error" role="alert">{resourceSharingError}</div>}
+              </section>
+            )}
+            {resourceSharingError && !resourceSharingIsMember && <div className="pairing-error" role="alert">{resourceSharingError}</div>}
+            {!resourceSnapshot ? (
+              <section className="panel resource-empty">
+                <strong>{resourceLoading ? "Reading real hardware measurements…" : "Resource information is not available yet"}</strong>
+                <p>{resourceLoading ? "CPU usage is sampled briefly; memory and disk details are read from the operating system." : "Check the local agent connection and refresh this screen."}</p>
+              </section>
+            ) : (
+              <>
+                <div className="resource-metric-grid">
+                  <article className="panel resource-stat">
+                    <div className="metric-card-top"><span>CPU UTILIZATION</span><span className="metric-icon metric-icon--blue">⌁</span></div>
+                    <strong>{formatPercent(resourceSnapshot.cpu.utilization_percent)}</strong>
+                    <p>{resourceSnapshot.cpu.logical_processors} logical processors · sampled over 200 ms</p>
+                  </article>
+                  <article className="panel resource-stat">
+                    <div className="metric-card-top"><span>MEMORY IN USE</span><span className="metric-icon metric-icon--violet">▦</span></div>
+                    <strong>{formatPercent(resourceSnapshot.memory.used_percent)}</strong>
+                    <p>{formatBytes(resourceSnapshot.memory.used_bytes)} used of {formatBytes(resourceSnapshot.memory.total_bytes)}</p>
+                    <small>{formatBytes(resourceSnapshot.memory.available_bytes)} available</small>
+                  </article>
+                  <article className="panel resource-stat">
+                    <div className="metric-card-top"><span>SYSTEM DISK</span><span className="metric-icon metric-icon--teal">▤</span></div>
+                    <strong>{resourceSnapshot.disks.length > 0 ? formatPercent(resourceSnapshot.disks[0].used_percent) : "Unavailable"}</strong>
+                    <p>{resourceSnapshot.disks.length > 0 ? `${formatBytes(resourceSnapshot.disks[0].available_bytes)} available` : "No supported volume was reported"}</p>
+                  </article>
+                </div>
+                <section className="panel resource-gpu-panel">
+                  <div className="panel-heading">
+                    <div><div className="eyebrow">GRAPHICS HARDWARE</div><h2>Detected GPUs</h2></div>
+                    <span className="step-count">{resourceSnapshot.gpus?.length ?? 0} detected</span>
+                  </div>
+                  {(resourceSnapshot.gpus ?? []).length === 0 ? (
+                    <p className="member-empty">No graphics adapter details were reported by this computer. Detection depends on the operating-system hardware inventory tools.</p>
+                  ) : (
+                    <div className="resource-list">
+                      {(resourceSnapshot.gpus ?? []).map((gpu, index) => (
+                        <div className="resource-list-row" key={gpu.bus_id || gpu.device_id || `${gpu.vendor}-${gpu.name}-${index}`}>
+                          <div className="resource-list-copy">
+                            <strong>{gpu.name}</strong>
+                            <span>{gpu.vendor}{gpu.device_id ? ` · ${gpu.device_id}` : ""}{gpu.driver ? ` · ${gpu.driver}` : ""}</span>
+                          </div>
+                          <div className="resource-list-value">
+                            <strong>{gpu.vram_total_bytes ? formatBytes(gpu.vram_total_bytes) : "VRAM unavailable"}</strong>
+                            <span>{gpu.driver_version ? `Driver ${gpu.driver_version}` : "Driver version unavailable"}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <p className="resource-note">Hardware inventory only. Detected GPUs are not yet scheduled for workloads, and utilization/temperature are not measured.</p>
+                </section>
+                <div className="resource-detail-grid">
+                  <section className="panel resource-detail-panel">
+                    <div className="panel-heading">
+                      <div><div className="eyebrow">LOCAL STORAGE</div><h2>System volumes</h2></div>
+                      <span className="step-count">{resourceSnapshot.disks.length} reported</span>
+                    </div>
+                    {resourceSnapshot.disks.length === 0 ? <p className="member-empty">Disk usage is not available on this computer.</p> : (
+                      <div className="resource-list">
+                        {resourceSnapshot.disks.map((disk) => (
+                          <div className="resource-list-row" key={disk.mount_point}>
+                            <div className="resource-list-copy">
+                              <strong>{disk.name}</strong>
+                              <span>{disk.mount_point}{disk.filesystem ? ` · ${disk.filesystem}` : ""}</span>
+                            </div>
+                            <div className="resource-list-value">
+                              <strong>{formatPercent(disk.used_percent)} used</strong>
+                              <span>{formatBytes(disk.available_bytes)} available of {formatBytes(disk.total_bytes)}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                  <section className="panel resource-detail-panel">
+                    <div className="panel-heading">
+                      <div><div className="eyebrow">NETWORK ACTIVITY</div><h2>Data counters</h2></div>
+                      <span className="step-count">{resourceSnapshot.network?.available ? `${resourceSnapshot.network.interface_count} interfaces` : "Unavailable"}</span>
+                    </div>
+                    {resourceSnapshot.network?.available ? (
+                      <div className="resource-network-grid">
+                        <div><span>Received since boot</span><strong>{formatBytes(resourceSnapshot.network.received_bytes)}</strong></div>
+                        <div><span>Sent since boot</span><strong>{formatBytes(resourceSnapshot.network.sent_bytes)}</strong></div>
+                      </div>
+                    ) : (
+                      <p className="member-empty">Network byte counters are not supported by this computer's current collector.</p>
+                    )}
+                    <p className="resource-note">These are cumulative operating-system counters, not live transfer speeds.</p>
+                  </section>
+                </div>
+                {resourceSnapshot.warnings.length > 0 && (
+                  <section className="panel resource-warning-panel">
+                    <strong>Some measurements are unavailable</strong>
+                    {resourceSnapshot.warnings.map((warning) => <p key={warning}>{warning}</p>)}
+                  </section>
+                )}
+                <p className="resource-updated">Last updated {new Date(resourceSnapshot.collected_at_utc).toLocaleTimeString()}</p>
+              </>
+            )}
+            {clusterState?.configured && (
+              <section className="panel resource-members-panel">
+                <div className="panel-heading">
+                  <div><div className="eyebrow">CLUSTER MEMBER REPORTS</div><h2>Resources shared by other computers</h2></div>
+                  <span className="step-count">{reportingMembers.length} reporting</span>
+                </div>
+                <p className="resource-members-intro">Each joined computer chooses whether to share. These readings stay separate and are not added together or pooled.</p>
+                {reportingMembers.length === 0 ? (
+                  <p className="member-empty">No approved member is sharing resource readings yet. Enable resource sharing from the Resources screen on each joining computer.</p>
+                ) : (
+                  <div className="resource-member-list">
+                    {reportingMembers.map((device) => {
+                      const report = device.resource_snapshot!;
+                      const reportTime = new Date(report.collected_at_utc);
+                      const isStale = !Number.isFinite(reportTime.getTime()) || Date.now() - reportTime.getTime() > 90_000;
+                      return (
+                        <div className="resource-member-row" key={device.device_id}>
+                          <div className="resource-member-heading">
+                            <div>
+                              <strong>{device.device_name || device.device_id}</strong>
+                              <span>{device.online ? "Online" : "Offline"} · {isStale ? "Last report is stale" : `Updated ${reportTime.toLocaleTimeString()}`}</span>
+                            </div>
+                            <span className={isStale ? "member-status" : "member-status member-status--active"}>{isStale ? "STALE" : "REPORTING"}</span>
+                          </div>
+                          <div className="resource-member-metrics">
+                            <span>CPU <strong>{formatPercent(report.cpu.utilization_percent)}</strong></span>
+                            <span>RAM <strong>{formatPercent(report.memory.used_percent)}</strong></span>
+                            <span>System disk <strong>{report.disks.length ? formatPercent(report.disks[0].used_percent) : "Unavailable"}</strong></span>
+                            <span>Memory <strong>{formatBytes(report.memory.used_bytes)} / {formatBytes(report.memory.total_bytes)}</strong></span>
+                            <span>GPU <strong>{report.gpus?.length ? report.gpus.map((gpu) => `${gpu.name}${gpu.vram_total_bytes ? ` · ${formatBytes(gpu.vram_total_bytes)}` : ""}`).join(", ") : "Not detected"}</strong></span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+        )}
+
+        {screen === "create" && (
+          <div className="page-content flow-content">
+            <button className="back-link" onClick={goHome}>← Back to overview</button>
+            <div className="flow-header">
+              <div className="eyebrow">CREATE A NEW CLUSTER</div>
+              <h1>Start with one computer.</h1>
+              <p>Choose a name for your private computing network. You can connect other computers after the cluster service is ready.</p>
+            </div>
+            <div className="flow-card">
+              <div className="flow-progress"><span className="flow-progress-active" /><span className={showCreateReview ? "flow-progress-active" : ""} /><span /><span /></div>
+              {!showCreateReview ? (
+                <>
+                  <div className="flow-card-heading">
+                    <span className="flow-step-label">STEP 1 OF 4</span>
+                    <h2>What would you like to call your cluster?</h2>
+                    <p>Use a name that helps you recognise this group of computers.</p>
+                  </div>
+                  <label className="field-label" htmlFor="cluster-name">Cluster name</label>
+                  <input
+                    id="cluster-name"
+                    className="text-field"
+                    value={clusterName}
+                    onChange={(event) => setClusterName(event.target.value)}
+                    maxLength={32}
+                    placeholder="For example, My Home Network"
+                    autoComplete="off"
+                  />
+                  <div className="field-hint">{clusterName.trim().length}/32 characters · You can change this later.</div>
+                  <div className="flow-actions">
+                    <button className="button button--secondary" onClick={goHome}>Cancel</button>
+                    <button className="button button--primary" disabled={clusterName.trim().length < 3} onClick={() => setShowCreateReview(true)}>Continue <span className="button-arrow">→</span></button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="flow-card-heading">
+                    <span className="flow-step-label">STEP 2 OF 4 · REVIEW</span>
+                    <h2>Ready to create this cluster?</h2>
+                    <p>The cluster identity and signing key will be created on this computer and saved in your user configuration.</p>
+                  </div>
+                  <div className="review-row"><span>Cluster name</span><strong>{clusterName.trim()}</strong></div>
+                  <div className="review-row"><span>First computer</span><strong>{agentHost?.hostname ?? "Not connected"}</strong></div>
+                  <div className="review-row"><span>Network access</span><strong>Private local network</strong></div>
+                  {agentState === "connected" ? (
+                    <div className="integration-notice integration-notice--ready">
+                      <StatusDot tone="success" />
+                      <div><strong>Local agent connected</strong><p>HomeCluster can now save the cluster identity and signing key on this computer.</p></div>
+                    </div>
+                  ) : (
+                    <div className="integration-notice">
+                      <StatusDot tone="warning" />
+                      <div><strong>Start the background service first</strong><p>Return to the overview and select “Start / retry service”. The installer already includes the background agent; Go does not need to be installed separately.</p></div>
+                    </div>
+                  )}
+                  {createError && <p className="agent-error" role="alert">{createError}</p>}
+                  <div className="flow-actions">
+                    <button className="button button--secondary" onClick={() => setShowCreateReview(false)} disabled={creatingCluster}>Back</button>
+                    <button className={agentState === "connected" ? "button button--primary" : "button button--disabled"} disabled={agentState !== "connected" || creatingCluster} onClick={() => void createLocalCluster()}>{creatingCluster ? "Creating…" : "Create cluster"} <span className="button-arrow">→</span></button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {screen === "join" && (
+          <div className="page-content flow-content">
+            <button className="back-link" onClick={goHome}>← Back to overview</button>
+            <div className="flow-header">
+              <div className="eyebrow">JOIN AN EXISTING CLUSTER</div>
+              <h1>Connect to your network.</h1>
+              <p>Paste the one-time invitation shared by the cluster owner. This computer will request access, and the owner must approve it before membership is issued.</p>
+            </div>
+            <section className="panel nearby-panel">
+              <div className="panel-heading">
+                <div>
+                  <div className="eyebrow">LOCAL NETWORK DISCOVERY</div>
+                  <h2>Nearby HomeCluster computers</h2>
+                </div>
+                <button className="button button--secondary device-action-button" disabled={discovering} onClick={() => void discoverNearby()}>{discovering ? "Scanning…" : "Scan network"}</button>
+              </div>
+              <p className="device-panel-intro">Discovery finds HomeCluster controllers on this LAN. You still need a valid one-time invitation from the owner before joining.</p>
+              {discoveryError && <p className="agent-error" role="alert">{discoveryError}</p>}
+              {nearbyCandidates.length === 0 ? (
+                <p className="member-empty">{discovering ? "Searching this local network for HomeCluster computers…" : "No HomeCluster controllers were found in the last scan."}</p>
+              ) : (
+                <div className="nearby-list">
+                  {nearbyCandidates.map((candidate) => (
+                    <div className="nearby-row" key={candidate.host_name + ":" + candidate.port}>
+                      <div className="device-avatar">HC</div>
+                      <div className="device-list-copy">
+                        <strong>{candidate.instance || candidate.host_name}</strong>
+                        <span>{candidate.addresses.join(" · ") || candidate.host_name}:{candidate.port}</span>
+                        {candidate.cluster_id && <small>Cluster ID: {candidate.cluster_id}</small>}
+                      </div>
+                      <span className="member-status member-status--active">DISCOVERED</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+            <div className="flow-card join-flow-card">
+              <div className="flow-progress"><span className="flow-progress-active" /><span className={joinResult ? "flow-progress-active" : ""} /><span /><span /></div>
+              <div className="flow-card-heading">
+                <span className="flow-step-label">DEVICE INVITATION</span>
+                <h2>Enter your invitation details</h2>
+                <p>Use the complete JSON invitation copied from the cluster owner's HomeCluster screen.</p>
+              </div>
+              <label className="field-label" htmlFor="invite-code">Invitation JSON</label>
+              <textarea
+                id="invite-code"
+                className="text-field join-invite-field"
+                rows={7}
+                value={inviteCode}
+                onChange={(event) => { setInviteCode(event.target.value); setJoinResult(null); setJoinError(""); }}
+                maxLength={16384}
+                placeholder={'Paste the complete invitation JSON here\n{ "id": "...", "cluster_id": "...", ... }'}
+                spellCheck={false}
+                disabled={joining || joinResult?.status === "pending" || joinResult?.status === "joined"}
+              />
+              <div className="field-hint">Invitation contains a short-lived secret and is valid for one use only.</div>
+
+              <label className="field-label join-name-label" htmlFor="join-device-name">Name for this computer</label>
+              <input
+                id="join-device-name"
+                className="text-field"
+                value={joinName}
+                onChange={(event) => setJoinName(event.target.value)}
+                maxLength={96}
+                placeholder="For example, Office Desktop"
+                autoComplete="off"
+                disabled={joining || joinResult?.status === "pending" || joinResult?.status === "joined"}
+              />
+
+              <label className="join-trust-row">
+                <input type="checkbox" checked={joinTrusted} onChange={(event) => setJoinTrusted(event.target.checked)} disabled={joining || joinResult?.status === "pending" || joinResult?.status === "joined"} />
+                <span>I received this invitation directly from the cluster owner and trust the cluster I am joining.</span>
+              </label>
+
+              {joinError && <p className="agent-error join-error" role="alert">{joinError}</p>}
+
+              {joinResult && (
+                <div className={joinResult.status === "joined" ? "integration-notice integration-notice--ready" : joinResult.status === "pending" ? "integration-notice" : "integration-notice integration-notice--warning"}>
+                  <StatusDot tone={joinResult.status === "joined" ? "success" : "warning"} />
+                  <div>
+                    <strong>{joinResult.status === "joined" ? "Computer successfully joined" : joinResult.status === "pending" ? "Waiting for owner approval" : joinResult.status === "rejected" ? "Access request rejected" : joinResult.status === "expired" ? "Invitation expired" : "Join request status"}</strong>
+                    <p>{joinResult.status === "joined" ? "The membership certificate and this computer's device identity are saved locally." : joinResult.status === "pending" ? "The owner must approve this request from the My computers screen on the controller computer." : joinResult.status === "rejected" ? "The owner declined this request. Ask for a new invitation if you still need access." : joinResult.status === "expired" ? "This request has expired. Ask the owner to create a fresh invitation." : "HomeCluster returned a status for this device."}</p>
+                    {joinResult.cluster_id && <small className="join-result-id">Cluster: {joinResult.cluster_id}</small>}
+                    {joinResult.status === "joined" && (
+                      <div className="controller-check-area">
+                        <button className="button button--secondary device-action-button" disabled={checkingController} onClick={() => void checkControllerConnection()}>{checkingController ? "Checking controller…" : "Check controller connection"}</button>
+                        {controllerConnection && <small className="controller-connected">Controller reachable · {controllerConnection.endpoint}</small>}
+                        {controllerError && <small className="controller-disconnected">{controllerError}</small>}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flow-actions">
+                <button className="button button--secondary" onClick={goHome} disabled={joining || checkingJoin}>Cancel</button>
+                {joinResult?.status === "pending" ? (
+                  <button className="button button--primary" disabled={checkingJoin} onClick={() => void refreshJoinStatus()}>{checkingJoin ? "Checking…" : "Check approval status"} <span className="button-arrow">↻</span></button>
+                ) : joinResult?.status === "rejected" || joinResult?.status === "expired" ? (
+                  <button className="button button--primary" onClick={() => { setJoinResult(null); setInviteCode(""); setJoinTrusted(false); setJoinError(""); }}>Use another invitation <span className="button-arrow">→</span></button>
+                ) : (
+                  <button className="button button--primary" disabled={!joinTrusted || !inviteCode.trim() || joinName.trim().length === 0 || joining || joinResult?.status === "joined"} onClick={() => void submitJoin()}>{joining ? "Connecting…" : joinResult?.status === "joined" ? "Already connected" : "Request to join"} <span className="button-arrow">→</span></button>
+                )}
+              </div>
+              <p className="join-security-footnote"><span className="info-icon">i</span> HomeCluster checks the invitation signature and pins the LAN TLS connection to the invitation's cluster authority key. Do not accept invitations from unknown sources.</p>
+            </div>
+          </div>
+        )}
+
+        {screen === "devices" && (
+          <div className="page-content flow-content devices-content">
+            <button className="back-link" onClick={goHome}>← Back to overview</button>
+            <div className="flow-header">
+              <div className="eyebrow">CLUSTER MEMBERSHIP</div>
+              <h1>Manage your computers.</h1>
+              <p>Create a one-time invitation, review devices requesting access, and remove a member when needed. New computers are not trusted until you approve them.</p>
+            </div>
+            {pairingError && <div className="pairing-error" role="alert">{pairingError}</div>}
+            <div className="devices-grid">
+              <section className="panel invitation-panel">
+                <div className="panel-heading">
+                  <div>
+                    <div className="eyebrow">INVITE A COMPUTER</div>
+                    <h2>Share a secure invitation</h2>
+                  </div>
+                  <span className="status-pill"><StatusDot tone="success" /> ONE-TIME</span>
+                </div>
+                <p className="device-panel-intro">The invitation expires after five minutes and can be used once. Share it only with the person adding a computer to this cluster.</p>
+                {pairingInvite ? (
+                  <>
+                    <div className="invite-meta">
+                      <span>Endpoint</span><strong>{pairingInvite.endpoint}:{pairingInvite.port}</strong>
+                      <span>LAN addresses</span><strong>{pairingInvite.endpoints?.join(", ") || pairingInvite.endpoint}</strong>
+                      <span>Expires</span><strong>{new Date(pairingInvite.expires_at_utc).toLocaleString()}</strong>
+                    </div>
+                    <textarea className="invite-json" readOnly rows={8} value={JSON.stringify(pairingInvite, null, 2)} aria-label="One-time pairing invitation JSON" />
+                    <div className="invite-actions">
+                      <button className="button button--primary" onClick={() => void copyInvitation()}>{inviteCopied ? "Copied invitation" : "Copy invitation JSON"}</button>
+                      <button className="button button--secondary" onClick={() => setPairingInvite(null)}>Hide invitation</button>
+                    </div>
+                    <p className="device-security-note"><span className="info-icon">i</span> This JSON contains a one-time secret. Do not post it publicly or send it to an untrusted person.</p>
+                  </>
+                ) : (
+                  <div className="invite-empty">
+                    <div className="invite-empty-icon">＋</div>
+                    <strong>No active invitation displayed</strong>
+                    <p>Generate a fresh invitation when the other computer is ready to join.</p>
+                    <button className="button button--primary" disabled={pairingBusy} onClick={() => void createInvitation()}>{pairingBusy ? "Creating…" : "Create invitation"} <span className="button-arrow">→</span></button>
+                  </div>
+                )}
+              </section>
+
+              <section className="panel pending-panel">
+                <div className="panel-heading">
+                  <div>
+                    <div className="eyebrow">OWNER APPROVAL</div>
+                    <h2>Requests waiting for you</h2>
+                  </div>
+                  <span className="step-count">{pendingDevices.length} pending</span>
+                </div>
+                {pendingDevices.length === 0 ? (
+                  <div className="device-empty">
+                    <div className="device-empty-icon">✓</div>
+                    <strong>No pending requests</strong>
+                    <p>New computer requests will appear here after they present a valid invitation.</p>
+                  </div>
+                ) : (
+                  <div className="device-list">
+                    {pendingDevices.map((device) => (
+                      <div className="device-list-row" key={device.request_id}>
+                        <div className="device-avatar">PC</div>
+                        <div className="device-list-copy">
+                          <strong>{device.device_name}</strong>
+                          <span>{device.device_id}</span>
+                          <small>Request expires {new Date(device.expires_at_utc).toLocaleTimeString()}</small>
+                        </div>
+                        <div className="device-actions">
+                          <button className="button button--primary device-action-button" disabled={pairingBusy} onClick={() => void handlePairingAction("approve_pairing_request", device.request_id)}>Approve</button>
+                          <button className="button button--secondary device-action-button" disabled={pairingBusy} onClick={() => void handlePairingAction("reject_pairing_request", device.request_id)}>Reject</button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="panel-bottom-actions">
+                  <button className="button button--secondary device-action-button" disabled={pairingBusy} onClick={() => void refreshPairing()}>Refresh requests</button>
+                </div>
+              </section>
+            </div>
+
+            <section className="panel members-panel">
+              <div className="panel-heading">
+                <div>
+                  <div className="eyebrow">TRUSTED MEMBERSHIP</div>
+                  <h2>Cluster devices</h2>
+                </div>
+                <span className="step-count">{memberDevices.length} records</span>
+              </div>
+              {memberDevices.length === 0 ? (
+                <p className="member-empty">No approved remote computers yet. This first computer remains the cluster controller.</p>
+              ) : (
+                <div className="device-list">
+                  {memberDevices.map((device) => (
+                    <div className="device-list-row" key={device.device_id}>
+                      <div className="device-avatar">PC</div>
+                      <div className="device-list-copy">
+                        <strong>{device.device_name || device.device_id}</strong>
+                        <span>{device.status === "active" ? "Approved member" : "Revoked member"}{device.last_seen_utc ? ` · Last seen ${new Date(device.last_seen_utc).toLocaleTimeString()}` : ""}</span>
+                      </div>
+                      <span className={device.status === "active" ? "member-status member-status--active" : "member-status"}>{device.status.toUpperCase()} · {device.online ? "ONLINE" : "OFFLINE"}</span>
+                      {device.status === "active" && <button className="button button--secondary device-action-button" disabled={pairingBusy} onClick={() => void handlePairingAction("revoke_pairing_device", device.device_id)}>Revoke access</button>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+
+export default App;
