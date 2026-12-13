@@ -24,9 +24,13 @@ func TestParseWindowsGPUOutputExtractsPCIIdentity(t *testing.T) {
 }
 
 func TestParseNvidiaSMIOutputIncludesReliableVRAMAndDriver(t *testing.T) {
-	got := parseNvidiaSMIOutput("GeForce GTX 1080, 00000000:01:00.0, 8192, 555.42.02\n")
+	got := parseNvidiaSMIOutput("GeForce GTX 1080, 00000000:01:00.0, 8192, 2048, 555.42.02, 73, 62\n")
 	if len(got) != 1 { t.Fatalf("detected %d NVIDIA adapters, want 1", len(got)) }
-	if got[0].Vendor != "NVIDIA" || got[0].VRAMTotalBytes != 8*1024*1024*1024 || got[0].DriverVersion != "555.42.02" { t.Fatalf("unexpected NVIDIA adapter: %+v", got[0]) }
+	device := got[0]
+	if device.Vendor != "NVIDIA" || device.VRAMTotalBytes != 8*1024*1024*1024 || device.DriverVersion != "555.42.02" { t.Fatalf("unexpected NVIDIA adapter: %+v", device) }
+	if device.VRAMUsedBytes == nil || *device.VRAMUsedBytes != 2*1024*1024*1024 { t.Fatalf("VRAM used was not parsed: %+v", device) }
+	if device.UtilizationPercent == nil || *device.UtilizationPercent != 73 { t.Fatalf("GPU utilization was not parsed: %+v", device) }
+	if device.TemperatureCelsius == nil || *device.TemperatureCelsius != 62 { t.Fatalf("GPU temperature was not parsed: %+v", device) }
 }
 
 func TestMergeNvidiaInventoryPrefersNvidiaSMIEnrichment(t *testing.T) {
