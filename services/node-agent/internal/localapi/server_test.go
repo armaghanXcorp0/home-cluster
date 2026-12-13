@@ -354,3 +354,21 @@ func TestLocalArtifactAPIStagesAndVerifiesRawChunks(t *testing.T) {
 		t.Fatalf("delete artifact status = %d, body=%s", deleted.Code, deleted.Body.String())
 	}
 }
+
+
+func TestTrainingRuntimeAPIRejectsWrongMethod(t *testing.T) {
+	token := strings.Repeat("f", 64)
+	server, err := NewServer(token, "test", inventory.Collect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.authenticated(http.HandlerFunc(server.handleTrainingRuntime))
+	request := httptest.NewRequest(http.MethodPost, "/v1/training/runtime", nil)
+	request.RemoteAddr = "127.0.0.1:12345"
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("training runtime wrong-method status = %d, want %d", response.Code, http.StatusMethodNotAllowed)
+	}
+}
