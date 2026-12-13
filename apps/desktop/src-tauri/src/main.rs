@@ -606,6 +606,24 @@ fn list_workload_tasks() -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn create_tiny_lm_training_step(run_id: String, step: u64, seed: i64, world_size: usize, text: String) -> Result<Value, String> {
+    if text.len() < 2 || text.len() > 16384 {
+        return Err("Training text must contain between 2 and 16,384 UTF-8 bytes.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        "/v1/training/steps",
+        Some(serde_json::json!({
+            "run_id": run_id,
+            "step": step,
+            "seed": seed,
+            "world_size": world_size,
+            "tokens": text.as_bytes(),
+        })),
+    )
+}
+
+#[tauri::command]
 fn create_matrix_workload(size: usize, seed: i64) -> Result<Value, String> {
     if !(8..=128).contains(&size) {
         return Err("Matrix size must be between 8 and 128.".to_string());
@@ -954,6 +972,7 @@ fn main() {
             set_compute_policy,
             list_workload_tasks,
             create_matrix_workload,
+            create_tiny_lm_training_step,
             cancel_workload_task,
             pick_artifact_file,
             stage_artifact_file,
