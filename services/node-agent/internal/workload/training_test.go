@@ -46,3 +46,22 @@ func TestTinyByteLMGradientBatchRejectsInvalidWorldSize(t *testing.T) {
 	_,err:=NewTinyByteLMGradientBatch("run",0,trainingcore.NewModel(2),[]byte("short"),99,time.Now())
 	if err==nil { t.Fatal("invalid world size accepted") }
 }
+
+func TestTinyByteLMGradientUsesConfiguredLocalCPUWorkers(t *testing.T) {
+	tokens:=[]byte("parallel CPU workers compute one global rank gradient exactly enough for controller verification")
+	tasks,err:=NewTinyByteLMGradientBatch("parallel-run",2,trainingcore.NewModel(77),tokens,1,time.Now())
+	if err!=nil { t.Fatal(err) }
+	policy:=Policy{Enabled:true,CPUWorkers:4,MemoryLimitBytes:64<<20}
+	oneCPU,err:=Execute(context.Background(),tasks[0],Policy{Enabled:true,CPUWorkers:1,MemoryLimitBytes:64<<20})
+	if err!=nil { t.Fatal(err) }
+	fourCPU,err:=Execute(context.Background(),tasks[0],policy)
+	if err!=nil { t.Fatal(err) }
+	if err:=VerifyResult(tasks[0],fourCPU); err!=nil { t.Fatalf("parallel result did not pass controller verification: %v",err) }
+	var serial,parallel TinyByteLMGradientResult
+	if err:=json.Unmarshal(oneCPU,&serial); err!=nil { t.Fatal(err) }
+	if err:=json.Unmarshal(fourCPU,&parallel); err!=nil { t.Fatal(err) }
+	if !gradientsEquivalent(parallel.Gradient,serial.Gradient) { t.Fatal("four-worker local gradient differs from the serial reference") }
+	oneMemory,err:=EstimatedMemoryBytesForWorkers(tasks[0],1); if err!=nil { t.Fatal(err) }
+	fourMemory,err:=EstimatedMemoryBytesForWorkers(tasks[0],4); if err!=nil { t.Fatal(err) }
+	if fourMemory<=oneMemory { t.Fatalf("parallel memory estimate did not scale with worker count: %d <= %d",fourMemory,oneMemory) }
+}
