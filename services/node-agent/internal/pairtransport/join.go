@@ -26,6 +26,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workerprocess"
 )
 
 const (
@@ -291,6 +292,9 @@ func RunWorkerOnce(ctx context.Context) error {
 	if !policy.Enabled {
 		return nil
 	}
+	if availability := workerprocess.Availability(); !availability.Available {
+		return fmt.Errorf("compute worker is paused because OS resource enforcement is unavailable: %s", availability.Note)
+	}
 
 	snapshot, err := resources.Collect(ctx)
 	if err != nil {
@@ -329,7 +333,7 @@ func RunWorkerOnce(ctx context.Context) error {
 		return nil
 	}
 
-	result, runErr := workload.Execute(ctx, *claim.Task, policy)
+	result, runErr := workerprocess.Execute(ctx, *claim.Task, policy)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -366,6 +370,9 @@ func RunControllerWorkerOnce(ctx context.Context, authority *pairing.Authority) 
 	if !configured || !policy.Enabled {
 		return nil
 	}
+	if availability := workerprocess.Availability(); !availability.Available {
+		return fmt.Errorf("controller worker is paused because OS resource enforcement is unavailable: %s", availability.Note)
+	}
 	snapshot, err := resources.Collect(ctx)
 	if err != nil {
 		return fmt.Errorf("inspect controller worker capacity: %w", err)
@@ -380,7 +387,7 @@ func RunControllerWorkerOnce(ctx context.Context, authority *pairing.Authority) 
 	if err != nil || task == nil {
 		return err
 	}
-	result, runErr := workload.Execute(ctx, *task, policy)
+	result, runErr := workerprocess.Execute(ctx, *task, policy)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
