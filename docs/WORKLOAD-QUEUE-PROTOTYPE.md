@@ -1,0 +1,90 @@
+# CPU Workload Queue Prototype
+
+## What this prototype proves
+
+This first distributed-compute slice validates a complete, authenticated CPU task round trip between one controller computer and one or more joined member computers:
+
+1. A user explicitly enables compute sharing on a joined member.
+2. The member synchronizes its CPU/RAM contribution policy with the controller over the existing mutual-TLS channel.
+3. The controller stores that per-member opt-in and refuses workload claims from members without an enabled policy.
+4. The member's background agent polls the controller and claims an allow-listed task only when the task's estimated memory fits the declared budget.
+5. The member executes the built-in deterministic matrix-multiply task using the chosen number of Go worker goroutines.
+6. The controller recomputes the expected digest independently before it marks the output completed.
+
+No shell, PowerShell, Python, user script, or executable upload is exposed by this protocol.
+
+## Use it from the desktop app
+
+### 1. Set up the controller
+
+On the computer that will own the cluster:
+
+- Install and open HomeCluster.
+- Create a cluster.
+- Open **My computers** and create a pairing invitation.
+- Join the other computer with that invitation.
+- Approve the pending computer on the controller.
+
+### 2. Opt in from a worker
+
+On the joining computer:
+
+- Open **Resources**.
+- Under **Compute contribution**, enable **Allow HomeCluster to run approved compute tasks on this computer**.
+- Choose the number of CPU workers. It cannot exceed the computer's reported logical processor count.
+- Choose a memory budget in MB and save the settings.
+
+Compute sharing is off by default. A worker sends its current policy to the controller through mTLS. When the policy is disabled, the controller will not issue new tasks to that member. Disabling sharing while a task is running marks that task for cancellation; the built-in task observes cancellation when it finishes or its lease expires.
+
+### 3. Queue a test job
+
+On the controller computer:
+
+- Open **Workloads**.
+- Select a matrix size from 8 to 128.
+- Choose a deterministic seed.
+- Select **Add workload to queue**.
+
+The state should move from **QUEUED** to **RUNNING** to **COMPLETED** when an eligible member claims and finishes it. The completed result includes a SHA-256 digest and operation count. The controller independently computes the expected digest; a mismatch is rejected.
+
+A queued task can be cancelled immediately. A running task receives a cancellation request and is marked cancelled after the worker reports completion or its lease expires.
+
+## Recovery and safety behavior
+
+- The controller queue is stored in the protected local pairing-state file.
+- Worker claims and completions require an approved membership certificate over mTLS.
+- Each task has a bounded lease. An abandoned task is requeued after lease expiry, with a maximum of three attempts.
+- Revoking a worker removes its compute policy and requeues its active task, unless a cancellation was already requested.
+- A worker rechecks current CPU and available memory before claiming a task.
+- The controller independently verifies matrix output before recording success.
+- Only the built-in `matrix-multiply` kind is accepted. Payload size, matrix size, seed, result size and queue history are bounded.
+
+## Exact limitations
+
+This is a CPU task-dispatch prototype, not a distributed-memory machine or distributed LLM trainer:
+
+- One matrix task runs on one worker at a time. It is not split across all computers as one shared calculation.
+- Actual RAM remains separate on each computer.
+- The CPU worker count limits HomeCluster's own goroutines; it does not reserve CPU time or hard-throttle unrelated processes.
+- The memory budget is an application-level task admission estimate. It is not an OS-enforced memory ceiling and cannot prevent other processes from consuming RAM.
+- Linux cgroups v2 and Windows Job Objects still need to be integrated and tested for hard process limits.
+- GPU models are discovered but no GPU workload backend or temperature/utilization reader is implemented.
+- Model/checkpoint transfer, tensor/model sharding, distributed gradients, training framework adapters and LLM checkpoint recovery are not implemented.
+- Physical LAN testing across the target Linux and Windows computers is still required. Passing CI alone does not prove router, firewall, sleep/resume or real-device behavior.
+
+## Acceptance test checklist
+
+Use at least one controller and one worker on the same private LAN. Record OS version, CPU model, available RAM, router/Wi-Fi or Ethernet mode, application build and test time in `PHYSICAL-ACCEPTANCE-REPORT.md`.
+
+- [ ] Member remains unable to claim a task before opt-in.
+- [ ] Disabled policy is synchronized to the controller and cannot claim work.
+- [ ] A valid matrix job is claimed and completes over mTLS.
+- [ ] Controller verification accepts an unchanged result and rejects a tampered digest.
+- [ ] CPU worker count above local logical processors is rejected.
+- [ ] A job exceeding the declared memory budget is not assigned.
+- [ ] A queued task cancels immediately.
+- [ ] A running task becomes cancelled after its worker reports completion.
+- [ ] A worker process killed mid-task causes lease expiry and requeue.
+- [ ] Revoking a worker requeues its active task and removes its opt-in.
+- [ ] Controller restart restores the task queue and member compute policies.
+- [ ] Repeat all applicable tests over Wi-Fi and Ethernet, then on Linux and Windows.
