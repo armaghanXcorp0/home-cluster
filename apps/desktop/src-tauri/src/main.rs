@@ -618,7 +618,7 @@ fn create_tiny_lm_training_step(run_id: String, step: u64, seed: i64, world_size
             "step": step,
             "seed": seed,
             "world_size": world_size,
-            "tokens": text.as_bytes(),
+            "text": text,
         })),
     )
 }
