@@ -39,7 +39,7 @@ On every joining computer that should contribute:
 - Under **Compute contribution**, enable **Allow HomeCluster to run approved compute tasks on this computer**.
 - Choose CPU workers and a memory task budget, then save.
 
-Compute sharing is off by default on every computer. The controller stores member opt-in policies and refuses task claims until the member has synchronized an enabled policy over mTLS. The controller host's own policy is stored in the protected cluster authority state. Disabling a policy prevents new claims and marks that computer's active task for cancellation; the bounded built-in task finishes or its lease expires before the task is fully cancelled.
+Compute sharing is off by default on every computer. The controller stores member opt-in policies and refuses task claims until the member has synchronized an enabled policy over mTLS. The controller host's own policy is stored in the protected cluster authority state. Disabling a policy prevents new claims. A short row-shard already being executed may finish before the worker observes the updated setting; controller-host tasks are also marked cancel-requested locally. If a worker disappears mid-task, its lease expires and the shard is requeued.
 
 ### 3. Queue a test job
 
