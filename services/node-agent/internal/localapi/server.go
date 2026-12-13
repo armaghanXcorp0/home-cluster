@@ -433,7 +433,7 @@ func (s *Server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) == 2 && parts[1] == "publish" && r.Method == http.MethodPost {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 		defer cancel()
 		manifest, err := pairtransport.PublishArtifact(ctx, id)
 		if err != nil {
@@ -444,7 +444,7 @@ func (s *Server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) == 2 && parts[1] == "sync" && r.Method == http.MethodPost {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 		defer cancel()
 		manifest, err := pairtransport.SyncArtifact(ctx, id)
 		if err != nil {
