@@ -5,13 +5,16 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::env;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, State};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 const AGENT_BASE_URL: &str = "http://127.0.0.1:38291";
 
@@ -246,6 +249,32 @@ fn set_resource_sharing_enabled(enabled: bool) -> Result<ResourceSharingState, S
 }
 
 
+fn valid_artifact_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn valid_artifact_path(path: &str) -> bool {
+    if path == "/v1/artifacts" {
+        return true;
+    }
+    let Some(tail) = path.strip_prefix("/v1/artifacts/") else { return false; };
+    let parts: Vec<&str> = tail.split('/').collect();
+    if parts.is_empty() || !valid_artifact_id(parts[0]) {
+        return false;
+    }
+    if parts.len() == 1 {
+        return true;
+    }
+    if parts.len() == 2 {
+        return matches!(parts[1], "complete" | "publish" | "sync" | "delete");
+    }
+    parts.len() == 3
+        && parts[1] == "chunks"
+        && !parts[2].is_empty()
+        && parts[2].bytes().all(|byte| byte.is_ascii_digit())
+        && parts[2].parse::<usize>().map(|value| value < 1024).unwrap_or(false)
+}
+
 fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
     let allowed = path == "/v1/compute/policy"
         || path == "/v1/tasks"
@@ -254,11 +283,17 @@ fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<V
             parts.len() == 2 && parts[1] == "cancel"
                 && parts[0].len() == 32
                 && parts[0].bytes().all(|byte| byte.is_ascii_hexdigit())
-        }).unwrap_or(false);
+        }).unwrap_or(false)
+        || valid_artifact_path(path);
     if !allowed {
-        return Err("Invalid local workload request path.".to_string());
+        return Err("Invalid local workload or artifact request path.".to_string());
     }
-    let (client, token) = agent_client_with_timeout(Duration::from_secs(8))?;
+    let timeout = if path.contains("/publish") || path.contains("/sync") {
+        Duration::from_secs(180)
+    } else {
+        Duration::from_secs(8)
+    };
+    let (client, token) = agent_client_with_timeout(timeout)?;
     let mut request = client
         .request(method, format!("{AGENT_BASE_URL}{path}"))
         .bearer_auth(token);
@@ -282,6 +317,229 @@ fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<V
     }
     response.json::<Value>()
         .map_err(|_| "The local agent returned an invalid workload response.".to_string())
+}
+
+
+#[derive(Serialize)]
+struct ArtifactProgressEvent<'a> {
+    artifact_id: &'a str,
+    uploaded_chunks: usize,
+    total_chunks: usize,
+    phase: &'a str,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut value = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut value, "{byte:02x}");
+    }
+    value
+}
+
+fn post_artifact_chunk(
+    client: &Client,
+    token: &str,
+    artifact_id: &str,
+    index: usize,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    let url = format!("{AGENT_BASE_URL}/v1/artifacts/{artifact_id}/chunks/{index}");
+    let response = client
+        .post(url)
+        .bearer_auth(token)
+        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+        .body(bytes)
+        .send()
+        .map_err(|_| format!("Could not upload artifact chunk {index} to the local agent."))?;
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.text().unwrap_or_default();
+        return Err(if detail.trim().is_empty() {
+            format!("The local agent rejected artifact chunk {index} ({status}).")
+        } else {
+            detail.trim().to_string()
+        });
+    }
+    Ok(())
+}
+
+fn stage_artifact_file_blocking(
+    app: AppHandle,
+    file_path: String,
+    kind: String,
+    visibility: String,
+) -> Result<Value, String> {
+    const CHUNK_BYTES: usize = 1 << 20;
+    const MAX_FILE_BYTES: u64 = 1 << 30;
+
+    if !matches!(kind.as_str(), "dataset" | "model" | "checkpoint") {
+        return Err("Artifact type must be dataset, model or checkpoint.".to_string());
+    }
+    if !matches!(visibility.as_str(), "private" | "cluster") {
+        return Err("Artifact visibility must be private or cluster.".to_string());
+    }
+
+    let selected_path = Path::new(&file_path);
+    let link_metadata = fs::symlink_metadata(selected_path)
+        .map_err(|_| "The selected artifact file could not be inspected.".to_string())?;
+    if link_metadata.file_type().is_symlink() || !link_metadata.is_file() {
+        return Err("Choose a regular file, not a folder or symbolic link.".to_string());
+    }
+    let mut file = File::open(selected_path)
+        .map_err(|_| "The selected artifact file could not be opened.".to_string())?;
+    let metadata = file.metadata()
+        .map_err(|_| "The selected artifact file could not be inspected.".to_string())?;
+    let size = metadata.len();
+    if size == 0 || size > MAX_FILE_BYTES {
+        return Err(format!("Artifact size must be between 1 byte and {MAX_FILE_BYTES} bytes (1 GiB)."));
+    }
+    let name = selected_path.file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "The selected file name is not valid UTF-8.".to_string())?
+        .to_string();
+    if name.len() > 128 || name.trim() != name || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        return Err("The selected file name is not supported.".to_string());
+    }
+
+    // First pass: hash the complete file and every fixed-size chunk without
+    // loading the whole dataset/model into memory.
+    let total_chunks = ((size + CHUNK_BYTES as u64 - 1) / CHUNK_BYTES as u64) as usize;
+    let mut file_hash = Sha256::new();
+    let mut chunk_hashes = Vec::with_capacity(total_chunks);
+    let mut buffer = vec![0u8; CHUNK_BYTES];
+    let mut remaining = size;
+    while remaining > 0 {
+        let count = remaining.min(CHUNK_BYTES as u64) as usize;
+        file.read_exact(&mut buffer[..count])
+            .map_err(|_| "The selected file changed or could not be read while hashing.".to_string())?;
+        file_hash.update(&buffer[..count]);
+        chunk_hashes.push(sha256_hex(&buffer[..count]));
+        remaining -= count as u64;
+    }
+    let artifact_id = {
+        let digest = file_hash.finalize();
+        let mut value = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut value, "{byte:02x}");
+        }
+        value
+    };
+
+    let manifest = serde_json::json!({
+        "sha256": artifact_id,
+        "name": name,
+        "kind": kind,
+        "visibility": visibility,
+        "size_bytes": size,
+        "chunk_sha256": chunk_hashes
+    });
+    let (client, token) = agent_client_with_timeout(Duration::from_secs(180))?;
+    let created = client
+        .post(format!("{AGENT_BASE_URL}/v1/artifacts"))
+        .bearer_auth(&token)
+        .json(&manifest)
+        .send()
+        .map_err(|_| "HomeCluster agent could not create the local artifact manifest.".to_string())?;
+    let status = created.status();
+    if !status.is_success() {
+        let detail = created.text().unwrap_or_default();
+        return Err(if detail.trim().is_empty() {
+            format!("The local agent rejected the artifact manifest ({status}).")
+        } else {
+            detail.trim().to_string()
+        });
+    }
+    let _ = created.json::<Value>()
+        .map_err(|_| "The local agent returned an invalid artifact manifest.".to_string())?;
+
+    // Second pass: send one bounded chunk at a time. The Go agent checks every
+    // chunk against the hashes from the first pass, detecting file mutation.
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| "The selected file could not be rewound for upload.".to_string())?;
+    let mut remaining = size;
+    for index in 0..total_chunks {
+        let count = remaining.min(CHUNK_BYTES as u64) as usize;
+        file.read_exact(&mut buffer[..count])
+            .map_err(|_| "The selected file changed or could not be read during upload.".to_string())?;
+        post_artifact_chunk(&client, &token, &artifact_id, index, buffer[..count].to_vec())?;
+        remaining -= count as u64;
+        let _ = app.emit("artifact-progress", ArtifactProgressEvent {
+            artifact_id: &artifact_id,
+            uploaded_chunks: index + 1,
+            total_chunks,
+            phase: "uploading",
+        });
+    }
+    let completed = workload_request(
+        Method::POST,
+        &format!("/v1/artifacts/{artifact_id}/complete"),
+        None,
+    )?;
+    let _ = app.emit("artifact-progress", ArtifactProgressEvent {
+        artifact_id: &artifact_id,
+        uploaded_chunks: total_chunks,
+        total_chunks,
+        phase: "complete",
+    });
+    Ok(completed)
+}
+
+#[tauri::command]
+async fn stage_artifact_file(
+    app: AppHandle,
+    file_path: String,
+    kind: String,
+    visibility: String,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        stage_artifact_file_blocking(app, file_path, kind, visibility)
+    })
+    .await
+    .map_err(|_| "Artifact staging worker stopped unexpectedly.".to_string())?
+}
+
+#[tauri::command]
+fn list_artifacts() -> Result<Value, String> {
+    workload_request(Method::GET, "/v1/artifacts", None)
+}
+
+#[tauri::command]
+fn publish_artifact(artifact_id: String) -> Result<Value, String> {
+    if !valid_artifact_id(&artifact_id) {
+        return Err("Artifact ID is not a valid SHA-256 digest.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        &format!("/v1/artifacts/{artifact_id}/publish"),
+        None,
+    )
+}
+
+#[tauri::command]
+fn sync_artifact(artifact_id: String) -> Result<Value, String> {
+    if !valid_artifact_id(&artifact_id) {
+        return Err("Artifact ID is not a valid SHA-256 digest.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        &format!("/v1/artifacts/{artifact_id}/sync"),
+        None,
+    )
+}
+
+#[tauri::command]
+fn delete_artifact(artifact_id: String) -> Result<Value, String> {
+    if !valid_artifact_id(&artifact_id) {
+        return Err("Artifact ID is not a valid SHA-256 digest.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        &format!("/v1/artifacts/{artifact_id}/delete"),
+        None,
+    )
 }
 
 #[tauri::command]
@@ -662,6 +920,11 @@ fn main() {
             list_workload_tasks,
             create_matrix_workload,
             cancel_workload_task,
+            stage_artifact_file,
+            list_artifacts,
+            publish_artifact,
+            sync_artifact,
+            delete_artifact,
             get_cluster,
             create_cluster,
             create_pairing_invitation,
