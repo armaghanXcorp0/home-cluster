@@ -174,6 +174,9 @@ func (a *Authority) QueueTinyByteLMTrainingStep(runID string, seed int64, tokens
 		}
 	}
 
+	if worldSize > a.trainingWorkerCountLocked(a.now().UTC()) {
+		return TrainingRunSummary{}, nil, fmt.Errorf("training step requests %d ranks but only %d distinct online opted-in computers are available", worldSize, a.trainingWorkerCountLocked(a.now().UTC()))
+	}
 	tasks, err := workload.NewTinyByteLMGradientBatch(runID, run.NextStep, run.Model, run.Tokens, run.WorldSize, a.now())
 	if err != nil {
 		return TrainingRunSummary{}, nil, err
@@ -244,27 +247,26 @@ func (a *Authority) QueueTinyByteLMTrainingStep(runID string, seed int64, tokens
 // TrainingWorkerCount reports how many distinct computers are currently
 // opted in and recently seen by the controller. It is an online-membership
 // estimate, not a guarantee that each host's OS worker backend is healthy.
-func (a *Authority) TrainingWorkerCount() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	now := a.now().UTC()
+func (a *Authority) trainingWorkerCountLocked(now time.Time) int {
 	count := 0
 	if a.controllerComputePolicySet && a.controllerComputePolicy.Enabled {
 		count++
 	}
 	for deviceID, policy := range a.computePolicies {
-		if !policy.Enabled || a.revoked[deviceID] {
-			continue
-		}
-		if _, exists := a.members[deviceID]; !exists {
-			continue
-		}
+		if !policy.Enabled || a.revoked[deviceID] { continue }
+		if _, exists := a.members[deviceID]; !exists { continue }
 		lastSeen, seen := a.lastSeen[deviceID]
 		if seen && !lastSeen.After(now.Add(30*time.Second)) && now.Sub(lastSeen) <= 90*time.Second {
 			count++
 		}
 	}
 	return count
+}
+
+func (a *Authority) TrainingWorkerCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.trainingWorkerCountLocked(a.now().UTC())
 }
 
 func (a *Authority) ListTrainingRuns() []TrainingRunSummary {
