@@ -1101,6 +1101,14 @@ func (a *Authority) saveLocked() error {
 		copy := a.controllerComputePolicy
 		state.ControllerComputePolicy = &copy
 	}
+	state.TrainingRuns = make(map[string]TrainingRun, len(a.trainingRuns))
+	for id, run := range a.trainingRuns {
+		run.Tokens = append([]byte(nil), run.Tokens...)
+		run.Model.Embedding = append([]float64(nil), run.Model.Embedding...)
+		run.Model.OutputWeight = append([]float64(nil), run.Model.OutputWeight...)
+		run.Model.OutputBias = append([]float64(nil), run.Model.OutputBias...)
+		state.TrainingRuns[id] = run
+	}
 	raw, err := json.MarshalIndent(state, "", "  ")
 	if err != nil { return err }
 	if err := os.MkdirAll(filepath.Dir(a.statePath), 0o700); err != nil { return err }
