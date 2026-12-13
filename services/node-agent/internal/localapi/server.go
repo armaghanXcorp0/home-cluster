@@ -403,6 +403,17 @@ func (s *Server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := parts[0]
+	if id == "remote" && len(parts) == 1 && r.Method == http.MethodGet {
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		manifests, err := pairtransport.ListControllerArtifacts(ctx)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, map[string]any{"artifacts": manifests})
+		return
+	}
 	if len(parts) == 1 && r.Method == http.MethodGet {
 		manifest, err := s.artifactStore.Get("local", id)
 		if err != nil {
