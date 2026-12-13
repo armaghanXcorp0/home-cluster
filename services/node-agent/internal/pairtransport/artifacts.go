@@ -65,7 +65,20 @@ func PublishArtifact(ctx context.Context, id string) (artifactstore.Manifest, er
 		_ = response.Body.Close()
 		return artifactstore.Manifest{}, fmt.Errorf("controller rejected artifact manifest (%s): %s", response.Status, strings.TrimSpace(string(detail)))
 	}
+	var remoteStart artifactstore.Manifest
+	if err := json.NewDecoder(io.LimitReader(response.Body, 256<<10)).Decode(&remoteStart); err != nil {
+		_ = response.Body.Close()
+		return artifactstore.Manifest{}, errors.New("controller returned an invalid artifact manifest")
+	}
 	_ = response.Body.Close()
+	if remoteStart.Complete {
+		// The same completed digest may already be stored by the controller or
+		// another member. Content is immutable, so publishing can finish here.
+		return remoteStart, nil
+	}
+	if remoteStart.OwnerDeviceID != member.DeviceID {
+		return artifactstore.Manifest{}, errors.New("controller artifact is already being uploaded by another member")
+	}
 
 	for index := range manifest.ChunkSHA256 {
 		chunk, err := store.ReadChunk("local", id, index)
