@@ -16,7 +16,7 @@ The desktop Workloads screen can inspect the existing Python 3 interpreter and r
 
 The Go package at services/node-agent/internal/trainingcore contains a deterministic byte-level neural bigram model (256-byte vocabulary, 16-dimensional embedding, 8,448 parameters), exact adjacent-byte sample sharding, per-rank cross-entropy gradients, sample-weighted aggregation, stale-model checks and clipped SGD. Its in-process reference harness compares one-rank and four-rank updates and tests that a small repeated corpus reduces loss.
 
-A versioned checkpoint codec binds model weights, dataset/tokenizer digests, runner version, committed step, world size, data cursor and SGD configuration. Its SHA-256 envelope rejects tampering and unknown fields. The codec can produce bytes for the artifact store, but automatic committed-step persistence and crash recovery are not wired yet.
+A versioned checkpoint codec binds model weights, dataset/tokenizer digests, runner version, committed step, world size, data cursor and SGD configuration. Its SHA-256 envelope rejects tampering and unknown fields. SaveCheckpointArtifact and LoadCheckpointArtifact store and reload that envelope through the existing content-addressed artifact store, rechecking chunk and whole-file digests. Automatic committed-step persistence and crash recovery are not wired yet.
 
 This is an intentionally tiny math/protocol proof, not a Transformer or meaningful language generator. The ranks currently run inside one process; no separate-computer gradient transport is implemented. See TINY-BYTE-LM-REFERENCE.md.
 
