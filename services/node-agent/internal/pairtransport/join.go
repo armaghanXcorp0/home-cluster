@@ -330,7 +330,7 @@ func RunWorkerOnce(ctx context.Context) error {
 	var claim struct {
 		Task *workload.Task `json:"task"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 32<<10)).Decode(&claim); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, workload.MaxPayloadBytes+(32<<10))).Decode(&claim); err != nil {
 		return errors.New("controller returned an invalid workload claim")
 	}
 	if claim.Task == nil {
