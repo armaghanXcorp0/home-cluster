@@ -242,6 +242,103 @@ fn set_resource_sharing_enabled(enabled: bool) -> Result<ResourceSharingState, S
     resource_sharing_request(Method::POST, Some(enabled))
 }
 
+
+fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let allowed = path == "/v1/compute/policy"
+        || path == "/v1/tasks"
+        || path.strip_prefix("/v1/tasks/").map(|tail| {
+            let parts: Vec<&str> = tail.split('/').collect();
+            parts.len() == 2 && parts[1] == "cancel"
+                && parts[0].len() == 32
+                && parts[0].bytes().all(|byte| byte.is_ascii_hexdigit())
+        }).unwrap_or(false);
+    if !allowed {
+        return Err("Invalid local workload request path.".to_string());
+    }
+    let (client, token) = agent_client_with_timeout(Duration::from_secs(8))?;
+    let mut request = client
+        .request(method, format!("{AGENT_BASE_URL}{path}"))
+        .bearer_auth(token);
+    if let Some(payload) = body {
+        request = request.json(&payload);
+    }
+    let response = request
+        .send()
+        .map_err(|_| "HomeCluster agent is not responding on this computer.".to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.text().unwrap_or_default();
+        return Err(if detail.trim().is_empty() {
+            format!("The local agent rejected the workload request ({status}).")
+        } else {
+            detail.trim().to_string()
+        });
+    }
+    if status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(Value::Null);
+    }
+    response.json::<Value>()
+        .map_err(|_| "The local agent returned an invalid workload response.".to_string())
+}
+
+#[tauri::command]
+fn get_compute_policy() -> Result<Value, String> {
+    workload_request(Method::GET, "/v1/compute/policy", None)
+}
+
+#[tauri::command]
+fn set_compute_policy(
+    enabled: bool,
+    cpu_workers: usize,
+    memory_limit_bytes: u64,
+) -> Result<Value, String> {
+    if cpu_workers == 0 || cpu_workers > 64 || memory_limit_bytes < (64 << 20) {
+        return Err("Choose between 1 and 64 CPU workers and at least 64 MiB of memory.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        "/v1/compute/policy",
+        Some(serde_json::json!({
+            "enabled": enabled,
+            "cpu_workers": cpu_workers,
+            "memory_limit_bytes": memory_limit_bytes
+        })),
+    )
+}
+
+#[tauri::command]
+fn list_workload_tasks() -> Result<Value, String> {
+    workload_request(Method::GET, "/v1/tasks", None)
+}
+
+#[tauri::command]
+fn create_matrix_workload(size: usize, seed: i64) -> Result<Value, String> {
+    if !(8..=128).contains(&size) {
+        return Err("Matrix size must be between 8 and 128.".to_string());
+    }
+    if !(-1_000_000_000..=1_000_000_000).contains(&seed) {
+        return Err("Matrix seed is outside the supported range.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        "/v1/tasks",
+        Some(serde_json::json!({
+            "kind": "matrix-multiply",
+            "payload": { "size": size, "seed": seed }
+        })),
+    )
+}
+
+#[tauri::command]
+fn cancel_workload_task(task_id: String) -> Result<Value, String> {
+    validate_path_component(&task_id)?;
+    workload_request(
+        Method::POST,
+        &format!("/v1/tasks/{task_id}/cancel"),
+        None,
+    )
+}
+
 #[tauri::command]
 fn get_cluster() -> Result<ClusterState, String> {
     let (client, token) = agent_client()?;
@@ -557,6 +654,11 @@ fn main() {
             agent_resources,
             get_resource_sharing_state,
             set_resource_sharing_enabled,
+            get_compute_policy,
+            set_compute_policy,
+            list_workload_tasks,
+            create_matrix_workload,
+            cancel_workload_task,
             get_cluster,
             create_cluster,
             create_pairing_invitation,
