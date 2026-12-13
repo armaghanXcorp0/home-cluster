@@ -29,6 +29,7 @@ type ControllerConnection = { status: string; cluster_id: string; endpoint: stri
 type ComputePolicy = { enabled: boolean; cpu_workers: number; memory_limit_bytes: number; updated_at_utc?: string };
 type ComputePolicyResponse = {
   is_member: boolean;
+  is_controller: boolean;
   policy: ComputePolicy;
   logical_processors: number;
   available_memory_bytes: number;
@@ -736,10 +737,10 @@ function App() {
             )}
             {resourceSharingError && !resourceSharingIsMember && <div className="pairing-error" role="alert">{resourceSharingError}</div>}
 
-            {resourceSharingIsMember && computePolicy && computeCapacity && (
+            {computeCapacity && (computeCapacity.is_member || computeCapacity.is_controller) && computePolicy && (
               <section className="panel compute-policy-panel">
                 <div className="panel-heading">
-                  <div><div className="eyebrow">COMPUTE CONTRIBUTION</div><h2>Share this computer's processing power</h2></div>
+                  <div><div className="eyebrow">COMPUTE CONTRIBUTION</div><h2>{computeCapacity.is_controller ? "Use the controller computer as a worker" : "Share this computer's processing power"}</h2></div>
                   <span className={computePolicy.enabled ? "member-status member-status--active" : "member-status"}>{computePolicy.enabled ? "ENABLED" : "PAUSED"}</span>
                 </div>
                 <label className="resource-sharing-label" htmlFor="compute-sharing-enabled">
@@ -750,7 +751,7 @@ function App() {
                     disabled={computeSaving}
                     onChange={(event) => setComputePolicy({ ...computePolicy, enabled: event.target.checked })}
                   />
-                  <span><strong>Allow HomeCluster to run approved compute tasks on this computer</strong><small>Off by default. This setting does not enable file or desktop access.</small></span>
+                  <span><strong>Allow HomeCluster to run approved compute tasks on this computer</strong><small>{computeCapacity.is_controller ? "This enables the controller host to process its own queued work. Off by default." : "Off by default. This setting does not enable file or desktop access."}</small></span>
                 </label>
                 <div className="compute-policy-fields">
                   <label className="compute-policy-field" htmlFor="compute-cpu-workers">
