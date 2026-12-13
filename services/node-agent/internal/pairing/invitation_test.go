@@ -416,3 +416,70 @@ func TestMatrixBatchShardsCanBeClaimedBySeparateWorkers(t *testing.T) {
 	}
 }
 
+
+func TestControllerHostCanContributeToItsOwnCluster(t *testing.T) {
+	authority, err := NewAuthority("controller-worker-cluster")
+	if err != nil { t.Fatal(err) }
+	policy := workload.Policy{Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 64 << 20}
+	if err := authority.SetControllerComputePolicy(policy); err != nil { t.Fatal(err) }
+
+	tasks, err := authority.CreateMatrixBatch(16, 55)
+	if err != nil { t.Fatal(err) }
+	claimed, err := authority.ClaimWorkloadTask(ControllerWorkerID, workload.ClaimRequest{
+		CPUWorkers: 2, MemoryLimitBytes: 64 << 20,
+	})
+	if err != nil || claimed == nil { t.Fatalf("controller failed to claim local work: %+v, %v", claimed, err) }
+	if claimed.BatchID != tasks[0].BatchID || claimed.AssignedDeviceID != ControllerWorkerID {
+		t.Fatalf("unexpected controller task assignment: %+v", claimed)
+	}
+	result, err := workload.Execute(context.Background(), *claimed, policy)
+	if err != nil { t.Fatal(err) }
+	if err := authority.CompleteWorkloadTask(ControllerWorkerID, claimed.ID, workload.Completion{Result: result}); err != nil {
+		t.Fatalf("controller host could not complete its task: %v", err)
+	}
+}
+
+func TestDisablingControllerComputePolicyCancelsRunningTask(t *testing.T) {
+	authority, err := NewAuthority("controller-policy-cancel-cluster")
+	if err != nil { t.Fatal(err) }
+	enabled := workload.Policy{Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 64 << 20}
+	disabled := workload.Policy{Enabled: false, CPUWorkers: 2, MemoryLimitBytes: 64 << 20}
+	if err := authority.SetControllerComputePolicy(enabled); err != nil { t.Fatal(err) }
+	tasks, err := authority.CreateMatrixBatch(16, 56)
+	if err != nil { t.Fatal(err) }
+	claimed, err := authority.ClaimWorkloadTask(ControllerWorkerID, workload.ClaimRequest{CPUWorkers: 2, MemoryLimitBytes: 64 << 20})
+	if err != nil || claimed == nil { t.Fatalf("claim = %+v, err=%v", claimed, err) }
+	if err := authority.SetControllerComputePolicy(disabled); err != nil { t.Fatal(err) }
+	result, err := workload.Execute(context.Background(), *claimed, enabled)
+	if err != nil { t.Fatal(err) }
+	if err := authority.CompleteWorkloadTask(ControllerWorkerID, claimed.ID, workload.Completion{Result: result}); err != nil { t.Fatal(err) }
+
+	var cancelled *workload.Task
+	for _, item := range authority.ListWorkloadTasks() {
+		if item.ID == tasks[0].ID || item.ID == claimed.ID {
+			if item.ID == claimed.ID { copy := item; cancelled = &copy }
+		}
+	}
+	if cancelled == nil || cancelled.Status != workload.StatusCancelled {
+		t.Fatalf("controller policy disable did not cancel its assigned task: %+v", cancelled)
+	}
+}
+
+func TestControllerComputePolicySurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	private := filepath.Join(dir, "authority.key")
+	authority, err := NewAuthority("controller-worker-persistence")
+	if err != nil { t.Fatal(err) }
+	if err := os.WriteFile(private, authority.private, 0o600); err != nil { t.Fatal(err) }
+	authority.statePath = private + ".state.json"
+	policy := workload.Policy{Enabled: true, CPUWorkers: 3, MemoryLimitBytes: 128 << 20}
+	if err := authority.SetControllerComputePolicy(policy); err != nil { t.Fatal(err) }
+
+	reloaded, err := LoadAuthority("controller-worker-persistence", private)
+	if err != nil { t.Fatal(err) }
+	restored, configured := reloaded.ControllerComputePolicyState()
+	if !configured || !restored.Enabled || restored.CPUWorkers != 3 || restored.MemoryLimitBytes != 128<<20 {
+		t.Fatalf("controller worker policy was not restored: %+v (configured=%v)", restored, configured)
+	}
+}
+
