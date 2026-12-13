@@ -135,6 +135,8 @@ func TestPersistedAuthorityRetainsPendingInvitationsAndMembership(t *testing.T) 
 	reloadedAgain, err := LoadAuthority("cluster-persist", private)
 	if err != nil { t.Fatal(err) }
 	if !reloadedAgain.IsDeviceActive("persisted-device") { t.Fatal("approved membership was not restored") }
+	savedTask, err := reloadedAgain.CreateWorkloadTask(workload.KindMatrixMultiply, json.RawMessage(`{"size":8,"seed":17}`))
+	if err != nil { t.Fatalf("create persisted workload: %v", err) }
 	persistedMembers := reloadedAgain.ListMembers()
 	if len(persistedMembers) != 1 || persistedMembers[0].DeviceName != "Test computer" {
 		t.Fatalf("persisted member name was not restored: %+v", persistedMembers)
@@ -144,6 +146,12 @@ func TestPersistedAuthorityRetainsPendingInvitationsAndMembership(t *testing.T) 
 	lastLoad, err := LoadAuthority("cluster-persist", private)
 	if err != nil { t.Fatal(err) }
 	if lastLoad.IsDeviceActive("persisted-device") { t.Fatal("revocation was not restored") }
+	persistedTasks := lastLoad.ListWorkloadTasks()
+	foundTask := false
+	for _, item := range persistedTasks {
+		if item.ID == savedTask.ID && item.Status == workload.StatusQueued { foundTask = true }
+	}
+	if !foundTask { t.Fatalf("persisted workload was not restored: %+v", persistedTasks) }
 }
 
 
