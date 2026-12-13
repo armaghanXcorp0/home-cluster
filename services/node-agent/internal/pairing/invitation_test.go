@@ -483,3 +483,15 @@ func TestControllerComputePolicySurvivesRestart(t *testing.T) {
 	}
 }
 
+
+func TestPairingRejectsReservedControllerWorkerIdentity(t *testing.T) {
+	authority, err := NewAuthority("reserved-worker-id")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	request, _ := newDevice(t, invitation, ControllerWorkerID)
+	if _, err := authority.RequestPairing(request); err == nil {
+		t.Fatal("remote member was allowed to use the local controller worker identity")
+	}
+}
+
