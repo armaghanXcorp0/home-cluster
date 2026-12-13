@@ -27,3 +27,14 @@ func TestBuildSystemdRunArgsApplyCPUAndMemoryLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestHasRequiredCgroupControllers(t *testing.T) {
+	if !hasRequiredCgroupControllers("cpuset cpu io memory pids") {
+		t.Fatal("cpu and memory controllers should be accepted")
+	}
+	for _, controllers := range []string{"cpu io pids", "memory io pids", ""} {
+		if hasRequiredCgroupControllers(controllers) {
+			t.Fatalf("incomplete controller set %q must be rejected", controllers)
+		}
+	}
+}
