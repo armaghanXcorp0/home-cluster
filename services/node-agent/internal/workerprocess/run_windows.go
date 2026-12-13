@@ -28,7 +28,7 @@ const (
 	jobObjectCPURateControlEnable  = 0x1
 	jobObjectCPURateControlHardCap = 0x4
 
-	maxWorkerStdoutBytes = 96 << 10
+	maxWorkerStdoutBytes = maxWorkerResponseBytes + 1
 )
 
 var (
@@ -106,16 +106,9 @@ func runWorkerCommand(ctx context.Context, executable, _ string, input []byte, p
 	if logicalProcessors < 1 {
 		logicalProcessors = 1
 	}
-	cpuRate := uint64(policy.CPUWorkers) * 10000 / uint64(logicalProcessors)
-	if cpuRate < 1 {
-		cpuRate = 1
-	}
-	if cpuRate > 10000 {
-		cpuRate = 10000
-	}
 	cpuLimits := jobObjectCPURateControlInformation{
 		ControlFlags: jobObjectCPURateControlEnable | jobObjectCPURateControlHardCap,
-		CPURate:      uint32(cpuRate),
+		CPURate:      calculateWindowsCPURate(policy.CPUWorkers, logicalProcessors),
 	}
 	if err := setJobInformation(job, jobInfoCPURateControlInformation, unsafe.Pointer(&cpuLimits), unsafe.Sizeof(cpuLimits)); err != nil {
 		return nil, err
@@ -173,6 +166,23 @@ func runWorkerCommand(ctx context.Context, executable, _ string, input []byte, p
 		return nil, fmt.Errorf("isolated Windows worker failed: %w", waitErr)
 	}
 	return rawOutput, nil
+}
+
+func calculateWindowsCPURate(workers, logicalProcessors int) uint32 {
+	if logicalProcessors < 1 {
+		logicalProcessors = 1
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	rate := uint64(workers) * 10000 / uint64(logicalProcessors)
+	if rate < 1 {
+		rate = 1
+	}
+	if rate > 10000 {
+		rate = 10000
+	}
+	return uint32(rate)
 }
 
 func setJobInformation(job uintptr, class uint32, value unsafe.Pointer, size uintptr) error {
