@@ -38,7 +38,7 @@ A wired 1 Gbps LAN is a sensible baseline for experiments exchanging tensors fre
 | C2 | Authenticated worker and typed task API | Built-in matrix task runs over mTLS; controller independently verifies deterministic output; no shell route |
 | C3 | Queue and basic scheduler | Persistent FIFO worker-pull queue, cancellation request, lease recovery/retry and verified outputs; smarter placement/progress remain |
 | C4 | Model/checkpoint transport | Desktop import, local chunk staging, mTLS publish/sync and per-chunk/full-file verification implemented; dedicated remote progress UI, transfer benchmarks and physical multi-node verification remain |
-| C5 | Distributed training adapter | Tiny in-process CPU reference and checkpoint codec exist; secure mTLS gradient relay between separate nodes, fixed runner, committed-step persistence and recovery tests remain |
+| C5 | Distributed training adapter | mTLS gradient tasks, local CPU parallelism, deterministic controller verification, sample-weighted global SGD, persisted run/model state, per-step checkpoint artifact and restart/lease-recovery tests; physical node validation remains |
 | C6 | Performance qualification | Single-node vs multi-node timing, network, memory and recovery benchmarks |
 
 ## Explicit non-goals
