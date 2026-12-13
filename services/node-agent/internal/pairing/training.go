@@ -1,0 +1,281 @@
+package pairing
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
+)
+
+const (
+	trainingRunReady = "ready"
+	trainingRunRunning = "running"
+	trainingRunFailed = "failed"
+	maxPersistedTrainingRuns = 16
+	defaultTrainingLearningRate = 0.12
+	defaultTrainingGradientNorm = 1.5
+)
+
+const tinyByteTokenizerFingerprint = "homecluster-utf8-byte-tokenizer-v1"
+
+type TrainingRun struct {
+	RunID string `json:"run_id"`
+	Model trainingcore.Model `json:"model"`
+	Tokens []byte `json:"tokens"`
+	WorldSize int `json:"world_size"`
+	RandomSeed int64 `json:"random_seed"`
+	DatasetSHA256 string `json:"dataset_sha256"`
+	TokenizerSHA256 string `json:"tokenizer_sha256"`
+	NextStep uint64 `json:"next_step"`
+	CompletedSteps uint64 `json:"completed_steps"`
+	Status string `json:"status"`
+	CurrentBatchID string `json:"current_batch_id,omitempty"`
+	ModelSHA256 string `json:"model_sha256"`
+	LastLoss float64 `json:"last_loss,omitempty"`
+	LastGradientNorm float64 `json:"last_gradient_norm,omitempty"`
+	LastError string `json:"last_error,omitempty"`
+	CreatedAtUTC time.Time `json:"created_at_utc"`
+	UpdatedAtUTC time.Time `json:"updated_at_utc"`
+}
+
+type TrainingRunSummary struct {
+	RunID string `json:"run_id"`
+	Status string `json:"status"`
+	WorldSize int `json:"world_size"`
+	NextStep uint64 `json:"next_step"`
+	CompletedSteps uint64 `json:"completed_steps"`
+	ModelSHA256 string `json:"model_sha256"`
+	DatasetSHA256 string `json:"dataset_sha256"`
+	LastLoss float64 `json:"last_loss,omitempty"`
+	LastGradientNorm float64 `json:"last_gradient_norm,omitempty"`
+	CurrentBatchID string `json:"current_batch_id,omitempty"`
+	LastError string `json:"last_error,omitempty"`
+	CreatedAtUTC time.Time `json:"created_at_utc"`
+	UpdatedAtUTC time.Time `json:"updated_at_utc"`
+}
+
+func summarizeTrainingRun(run TrainingRun) TrainingRunSummary {
+	return TrainingRunSummary{
+		RunID: run.RunID, Status: run.Status, WorldSize: run.WorldSize,
+		NextStep: run.NextStep, CompletedSteps: run.CompletedSteps,
+		ModelSHA256: run.ModelSHA256, DatasetSHA256: run.DatasetSHA256,
+		LastLoss: run.LastLoss, LastGradientNorm: run.LastGradientNorm,
+		CurrentBatchID: run.CurrentBatchID, LastError: run.LastError,
+		CreatedAtUTC: run.CreatedAtUTC, UpdatedAtUTC: run.UpdatedAtUTC,
+	}
+}
+
+// QueueTinyByteLMTrainingStep creates (or resumes) a persistent run and queues
+// the next immutable gradient batch. Repeating a request while that step is
+// already running returns the existing tasks, making desktop retries safe.
+func (a *Authority) QueueTinyByteLMTrainingStep(runID string, seed int64, tokens []byte, worldSize int) (TrainingRunSummary, []workload.Task, error) {
+	if runID == "" || len(runID) > 128 {
+		return TrainingRunSummary{}, nil, errors.New("training run ID must contain between 1 and 128 bytes")
+	}
+	if len(tokens) < 2 || len(tokens) > trainingcore.MaxDatasetBytes {
+		return TrainingRunSummary{}, nil, fmt.Errorf("training text must contain between 2 and %d UTF-8 bytes", trainingcore.MaxDatasetBytes)
+	}
+	if worldSize < 1 || worldSize > trainingcore.MaxWorldSize || worldSize > len(tokens)-1 {
+		return TrainingRunSummary{}, nil, errors.New("worker count must be between 1 and the number of next-byte samples (maximum 64)")
+	}
+	datasetDigest := sha256.Sum256(tokens)
+	datasetSHA := hex.EncodeToString(datasetDigest[:])
+	tokenizerDigest := sha256.Sum256([]byte(tinyByteTokenizerFingerprint))
+	tokenizerSHA := hex.EncodeToString(tokenizerDigest[:])
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.trainingRuns == nil {
+		a.trainingRuns = make(map[string]TrainingRun)
+	}
+
+	run, exists := a.trainingRuns[runID]
+	if exists {
+		if run.RandomSeed != seed || run.WorldSize != worldSize || run.DatasetSHA256 != datasetSHA {
+			return TrainingRunSummary{}, nil, errors.New("an existing run cannot change its seed, worker count or training text")
+		}
+		if run.Status == trainingRunRunning {
+			existing := make([]workload.Task, 0, worldSize)
+			for _, task := range a.workloadTasks {
+				if task.BatchID == run.CurrentBatchID {
+					task.Payload = append(json.RawMessage(nil), task.Payload...)
+					task.Result = append(json.RawMessage(nil), task.Result...)
+					existing = append(existing, task)
+				}
+			}
+			if len(existing) != worldSize {
+				return TrainingRunSummary{}, nil, errors.New("training run is marked active but its gradient batch is incomplete in the saved queue")
+			}
+			sort.Slice(existing, func(i, j int) bool { return existing[i].ID < existing[j].ID })
+			return summarizeTrainingRun(run), existing, nil
+		}
+	} else {
+		model := trainingcore.NewModel(seed)
+		modelSHA, err := trainingcore.ModelDigest(model)
+		if err != nil {
+			return TrainingRunSummary{}, nil, err
+		}
+		now := a.now().UTC()
+		run = TrainingRun{
+			RunID: runID, Model: model, Tokens: append([]byte(nil), tokens...),
+			WorldSize: worldSize, RandomSeed: seed,
+			DatasetSHA256: datasetSHA, TokenizerSHA256: tokenizerSHA,
+			Status: trainingRunReady, ModelSHA256: modelSHA,
+			CreatedAtUTC: now, UpdatedAtUTC: now,
+		}
+	}
+
+	tasks, err := workload.NewTinyByteLMGradientBatch(runID, run.NextStep, run.Model, run.Tokens, run.WorldSize, a.now())
+	if err != nil {
+		return TrainingRunSummary{}, nil, err
+	}
+	active := 0
+	for _, item := range a.workloadTasks {
+		if item.Status == workload.StatusQueued || item.Status == workload.StatusRunning || item.Status == workload.StatusCancelRequested {
+			active++
+		}
+	}
+	if active+len(tasks) > 256 {
+		return TrainingRunSummary{}, nil, errors.New("the cluster workload queue does not have enough free slots for this training step")
+	}
+
+	needed := len(a.workloadTasks) + len(tasks) - workload.MaxTaskHistory
+	prunedTasks := make(map[string]workload.Task)
+	if needed > 0 {
+		terminal := make([]workload.Task, 0, len(a.workloadTasks))
+		for _, item := range a.workloadTasks {
+			if item.Status == workload.StatusCompleted || item.Status == workload.StatusFailed || item.Status == workload.StatusCancelled {
+				terminal = append(terminal, item)
+			}
+		}
+		sort.Slice(terminal, func(i, j int) bool { return terminal[i].CreatedAtUTC.Before(terminal[j].CreatedAtUTC) })
+		if len(terminal) < needed {
+			return TrainingRunSummary{}, nil, errors.New("workload history is full; completed training tasks cannot be pruned safely")
+		}
+		for _, item := range terminal[:needed] {
+			prunedTasks[item.ID] = item
+			delete(a.workloadTasks, item.ID)
+		}
+	}
+
+	previousRun, hadPreviousRun := a.trainingRuns[runID]
+	run.Status = trainingRunRunning
+	run.CurrentBatchID = tasks[0].BatchID
+	run.LastError = ""
+	run.UpdatedAtUTC = a.now().UTC()
+	a.trainingRuns[runID] = run
+	for _, task := range tasks {
+		a.workloadTasks[task.ID] = task
+	}
+
+	// Keep the persisted state bounded. Only non-running runs are eligible for
+	// pruning, and their task records have already reached terminal states.
+	if len(a.trainingRuns) > maxPersistedTrainingRuns {
+		oldest := make([]TrainingRun, 0, len(a.trainingRuns))
+		for id, old := range a.trainingRuns {
+			if id != runID && old.Status != trainingRunRunning {
+				oldest = append(oldest, old)
+			}
+		}
+		sort.Slice(oldest, func(i, j int) bool { return oldest[i].UpdatedAtUTC.Before(oldest[j].UpdatedAtUTC) })
+		for _, old := range oldest {
+			if len(a.trainingRuns) <= maxPersistedTrainingRuns { break }
+			delete(a.trainingRuns, old.RunID)
+		}
+	}
+	if err := a.saveLocked(); err != nil {
+		for _, task := range tasks { delete(a.workloadTasks, task.ID) }
+		for id, old := range prunedTasks { a.workloadTasks[id] = old }
+		if hadPreviousRun { a.trainingRuns[runID] = previousRun } else { delete(a.trainingRuns, runID) }
+		return TrainingRunSummary{}, nil, fmt.Errorf("persist training run and gradient batch: %w", err)
+	}
+	return summarizeTrainingRun(run), tasks, nil
+}
+
+func (a *Authority) ListTrainingRuns() []TrainingRunSummary {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	result := make([]TrainingRunSummary, 0, len(a.trainingRuns))
+	for _, run := range a.trainingRuns { result = append(result, summarizeTrainingRun(run)) }
+	sort.Slice(result, func(i, j int) bool { return result[i].UpdatedAtUTC.After(result[j].UpdatedAtUTC) })
+	return result
+}
+
+// commitTrainingBatchLocked is called while Authority.mu is held. It commits
+// only after exactly one controller-verified gradient from each rank exists.
+func (a *Authority) commitTrainingBatchLocked(batchID string) error {
+	var runID string
+	for id, run := range a.trainingRuns {
+		if run.CurrentBatchID == batchID { runID = id; break }
+	}
+	if runID == "" { return nil }
+	run := a.trainingRuns[runID]
+	batch := make([]workload.Task, 0, run.WorldSize)
+	for _, task := range a.workloadTasks {
+		if task.BatchID == batchID { batch = append(batch, task) }
+	}
+	if len(batch) != run.WorldSize {
+		run.Status = trainingRunFailed
+		run.LastError = "training batch does not contain the expected number of worker tasks"
+		run.UpdatedAtUTC = a.now().UTC()
+		a.trainingRuns[runID] = run
+		return nil
+	}
+	for _, task := range batch {
+		switch task.Status {
+		case workload.StatusFailed, workload.StatusCancelled:
+			run.Status = trainingRunFailed
+			run.LastError = task.Error
+			if run.LastError == "" { run.LastError = "a gradient worker task failed or was cancelled" }
+			run.CurrentBatchID = ""
+			run.UpdatedAtUTC = a.now().UTC()
+			a.trainingRuns[runID] = run
+			return nil
+		case workload.StatusQueued, workload.StatusRunning, workload.StatusCancelRequested:
+			return nil
+		case workload.StatusCompleted:
+		default:
+			return errors.New("training batch contains an unknown task state")
+		}
+	}
+
+	gradients := make([]trainingcore.Gradient, 0, run.WorldSize)
+	for _, task := range batch {
+		var payload workload.TinyByteLMGradientPayload
+		if err := json.Unmarshal(task.Payload, &payload); err != nil {
+			return fmt.Errorf("decode completed training task payload: %w", err)
+		}
+		if payload.RunID != run.RunID || payload.Step != run.NextStep || payload.WorldSize != run.WorldSize {
+			return errors.New("completed gradient task does not belong to the current training step")
+		}
+		var result workload.TinyByteLMGradientResult
+		if err := json.Unmarshal(task.Result, &result); err != nil {
+			return fmt.Errorf("decode completed training gradient: %w", err)
+		}
+		gradients = append(gradients, result.Gradient)
+	}
+	aggregated, err := trainingcore.AggregateGradients(run.Model, run.RunID, run.NextStep, run.WorldSize, gradients)
+	if err != nil { return fmt.Errorf("aggregate distributed gradients: %w", err) }
+	gradientNorm, err := trainingcore.ApplySGD(&run.Model, aggregated, defaultTrainingLearningRate, defaultTrainingGradientNorm)
+	if err != nil { return fmt.Errorf("apply global training update: %w", err) }
+	modelSHA, err := trainingcore.ModelDigest(run.Model)
+	if err != nil { return err }
+
+	run.NextStep++
+	run.CompletedSteps++
+	run.ModelSHA256 = modelSHA
+	run.LastLoss = aggregated.Loss
+	run.LastGradientNorm = gradientNorm
+	run.Status = trainingRunReady
+	run.CurrentBatchID = ""
+	run.LastError = ""
+	run.UpdatedAtUTC = a.now().UTC()
+	a.trainingRuns[runID] = run
+	return nil
+}
