@@ -73,10 +73,37 @@ type jobObjectCPURateControlInformation struct {
 }
 
 func platformAvailability() LimitsAvailability {
+	job, _, callErr := procCreateJobObjectW.Call(0, 0)
+	if job == 0 {
+		return LimitsAvailability{
+			Available: false,
+			Backend:   "Windows Job Object",
+			Note:      windowsCallError("CreateJobObjectW", callErr).Error(),
+		}
+	}
+	defer syscall.CloseHandle(syscall.Handle(job))
+
+	probeMemory := jobObjectExtendedLimitInformation{
+		BasicLimitInformation: jobObjectBasicLimitInformation{
+			LimitFlags: jobObjectLimitActiveProcess | jobObjectLimitProcessMemory | jobObjectLimitKillOnJobClose,
+			ActiveProcessLimit: 1,
+		},
+		ProcessMemoryLimit: 64 << 20,
+	}
+	if err := setJobInformation(job, jobInfoExtendedLimitInformation, unsafe.Pointer(&probeMemory), unsafe.Sizeof(probeMemory)); err != nil {
+		return LimitsAvailability{Available: false, Backend: "Windows Job Object", Note: err.Error()}
+	}
+	probeCPU := jobObjectCPURateControlInformation{
+		ControlFlags: jobObjectCPURateControlEnable | jobObjectCPURateControlHardCap,
+		CPURate:      10000,
+	}
+	if err := setJobInformation(job, jobInfoCPURateControlInformation, unsafe.Pointer(&probeCPU), unsafe.Sizeof(probeCPU)); err != nil {
+		return LimitsAvailability{Available: false, Backend: "Windows Job Object", Note: err.Error()}
+	}
 	return LimitsAvailability{
 		Available: true,
 		Backend:   "Windows Job Object",
-		Note:      "each workload runs in a Job Object with a hard CPU rate, process memory cap, one-process limit and kill-on-close",
+		Note:      "each workload runs in a Job Object with a hard CPU rate, process-memory ceiling, one-process limit and kill-on-close",
 	}
 }
 
