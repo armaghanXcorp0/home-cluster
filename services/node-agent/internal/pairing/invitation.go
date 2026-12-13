@@ -611,6 +611,65 @@ func (a *Authority) CreateWorkloadTask(kind string, payload json.RawMessage) (wo
 	return task, nil
 }
 
+
+func (a *Authority) CreateMatrixBatch(size int, seed int64) ([]workload.Task, error) {
+	tasks, err := workload.NewMatrixBatch(size, seed, a.now())
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	active := 0
+	for _, item := range a.workloadTasks {
+		if item.Status == workload.StatusQueued || item.Status == workload.StatusRunning || item.Status == workload.StatusCancelRequested {
+			active++
+		}
+	}
+	if active+len(tasks) > 256 {
+		return nil, errors.New("the cluster workload queue does not have enough free slots for this matrix batch")
+	}
+
+	needed := len(a.workloadTasks) + len(tasks) - workload.MaxTaskHistory
+	pruned := make(map[string]workload.Task)
+	if needed > 0 {
+		terminal := make([]workload.Task, 0, len(a.workloadTasks))
+		for _, item := range a.workloadTasks {
+			if item.Status == workload.StatusCompleted || item.Status == workload.StatusFailed || item.Status == workload.StatusCancelled {
+				terminal = append(terminal, item)
+			}
+		}
+		sort.Slice(terminal, func(i, j int) bool {
+			return terminal[i].CreatedAtUTC.Before(terminal[j].CreatedAtUTC)
+		})
+		if len(terminal) < needed {
+			return nil, errors.New("workload history is full because not enough completed tasks can be pruned")
+		}
+		for _, item := range terminal[:needed] {
+			pruned[item.ID] = item
+			delete(a.workloadTasks, item.ID)
+		}
+	}
+
+	for _, task := range tasks {
+		a.workloadTasks[task.ID] = task
+	}
+	if err := a.saveLocked(); err != nil {
+		for _, task := range tasks {
+			delete(a.workloadTasks, task.ID)
+		}
+		for id, previous := range pruned {
+			a.workloadTasks[id] = previous
+		}
+		return nil, fmt.Errorf("persist matrix workload batch: %w", err)
+	}
+	return tasks, nil
+}
+
+func (a *Authority) ListWorkloadBatches() []workload.MatrixBatchSummary {
+	return workload.SummarizeMatrixBatches(a.ListWorkloadTasks())
+}
+
 func (a *Authority) ListWorkloadTasks() []workload.Task {
 	a.mu.Lock()
 	defer a.mu.Unlock()
