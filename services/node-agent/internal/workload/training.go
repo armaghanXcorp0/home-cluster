@@ -3,6 +3,7 @@ package workload
 import (
 	"bytes"
 	"context"
+	"time"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,4 +73,24 @@ func verifyTinyByteLMGradient(payload, result []byte) error {
 	b, err := json.Marshal(want); if err != nil { return err }
 	if !bytes.Equal(a,b) { return errors.New("worker gradient failed deterministic controller verification") }
 	return nil
+}
+
+func NewTinyByteLMGradientBatch(runID string, step uint64, model trainingcore.Model, tokens []byte, worldSize int, now time.Time) ([]Task, error) {
+	if runID == "" || len(runID) > 128 { return nil, errors.New("training run ID is invalid") }
+	if err := model.Validate(); err != nil { return nil, err }
+	if worldSize < 1 || worldSize > trainingcore.MaxWorldSize || worldSize > len(tokens)-1 {
+		return nil, errors.New("training world size must not exceed available sample count")
+	}
+	if len(tokens) < 2 || len(tokens) > trainingcore.MaxDatasetBytes { return nil, errors.New("training dataset shard is outside the supported size") }
+	batchID, err := newRandomID(); if err != nil { return nil, err }
+	tasks := make([]Task, 0, worldSize)
+	for rank:=0; rank<worldSize; rank++ {
+		shard, err := trainingcore.ShardTokens(tokens, worldSize, rank); if err != nil { return nil, err }
+		payload, err := json.Marshal(TinyByteLMGradientPayload{RunID:runID, Step:step, Rank:rank, WorldSize:worldSize, Model:model, Tokens:shard})
+		if err != nil { return nil, err }
+		task, err := NewTask(KindTinyByteLMGradient, payload, now); if err != nil { return nil, err }
+		task.BatchID = batchID
+		tasks = append(tasks, task)
+	}
+	return tasks,nil
 }
