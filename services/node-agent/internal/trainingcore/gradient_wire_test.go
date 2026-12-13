@@ -73,19 +73,19 @@ func TestGradientBinaryRejectsNonFiniteTensorValues(t *testing.T) {
 	}
 }
 
-	header = append(header[:len(header)-1], []byte(`,"UnknownHeader":true}`)...)
+func TestGradientBinaryRejectsUnknownHeaderFields(t *testing.T) {
 	gradient := sampleWireGradient(t)
 	header, err := json.Marshal(gradientWireHeader{
-		Version: GradientWireVersion,
-		RunID: gradient.RunID,
-		Step: gradient.Step,
-		ModelSHA256: gradient.ModelSHA256,
-		Rank: gradient.Rank,
-		SampleCount: gradient.SampleCount,
-		Loss: gradient.Loss,
-		EmbeddingValues: len(gradient.Embedding),
-		OutputWeightValues: len(gradient.OutputWeight),
-		OutputBiasValues: len(gradient.OutputBias),
+		Version:             GradientWireVersion,
+		RunID:               gradient.RunID,
+		Step:                gradient.Step,
+		ModelSHA256:         gradient.ModelSHA256,
+		Rank:                gradient.Rank,
+		SampleCount:         gradient.SampleCount,
+		Loss:                gradient.Loss,
+		EmbeddingValues:     len(gradient.Embedding),
+		OutputWeightValues:  len(gradient.OutputWeight),
+		OutputBiasValues:    len(gradient.OutputBias),
 	})
 	if err != nil {
 		t.Fatal(err)
