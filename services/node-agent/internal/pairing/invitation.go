@@ -746,8 +746,25 @@ func (a *Authority) CancelWorkloadTask(taskID string) error {
 	previous := a.workloadTasks[taskID]
 	task.UpdatedAtUTC = a.now().UTC()
 	a.workloadTasks[taskID] = task
+	var trainingRunID string
+	var previousTrainingRun TrainingRun
+	var hadTrainingRun bool
+	for id, run := range a.trainingRuns {
+		if run.CurrentBatchID == task.BatchID {
+			trainingRunID, previousTrainingRun, hadTrainingRun = id, run, true
+			break
+		}
+	}
+	if task.Kind == workload.KindTinyByteLMGradient {
+		if err := a.commitTrainingBatchLocked(task.BatchID); err != nil {
+			a.workloadTasks[taskID] = previous
+			if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
+			return fmt.Errorf("update training run after cancellation: %w", err)
+		}
+	}
 	if err := a.saveLocked(); err != nil {
 		a.workloadTasks[taskID] = previous
+		if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
 		return fmt.Errorf("persist workload cancellation: %w", err)
 	}
 	return nil
@@ -932,11 +949,28 @@ func (a *Authority) completeWorkloadTask(deviceID string, isController bool, tas
 	}
 	previous := a.workloadTasks[taskID]
 	a.workloadTasks[taskID] = task
+	var trainingRunID string
+	var previousTrainingRun TrainingRun
+	var hadTrainingRun bool
+	for id, run := range a.trainingRuns {
+		if run.CurrentBatchID == task.BatchID {
+			trainingRunID, previousTrainingRun, hadTrainingRun = id, run, true
+			break
+		}
+	}
+	if task.Kind == workload.KindTinyByteLMGradient {
+		if err := a.commitTrainingBatchLocked(task.BatchID); err != nil {
+			a.workloadTasks[taskID] = previous
+			if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
+			return fmt.Errorf("commit distributed training step: %w", err)
+		}
+	}
 	if !isController {
 		a.lastSeen[deviceID] = a.now().UTC()
 	}
 	if err := a.saveLocked(); err != nil {
 		a.workloadTasks[taskID] = previous
+		if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
 		return fmt.Errorf("persist workload completion: %w", err)
 	}
 	return nil
