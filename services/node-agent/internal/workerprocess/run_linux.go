@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -104,7 +105,7 @@ func runWorkerCommand(ctx context.Context, executable, taskID string, input []by
 		// its controller/agent context has been cancelled.
 		killErr := exec.Command("systemctl", "--user", "kill", "--kill-whom=all", unit).Run()
 		processErr := command.Process.Kill()
-		if errors.Is(processErr, exec.ErrNotFound) {
+		if errors.Is(processErr, os.ErrProcessDone) {
 			processErr = nil
 		}
 		return errors.Join(killErr, processErr)
