@@ -16,7 +16,7 @@ const (
 	FormatVersion       = 1
 	VocabularySize      = 256 // UTF-8 bytes, not Unicode characters or words.
 	DefaultEmbeddingDim = 16
-	MaxDatasetBytes     = 1 << 20
+	MaxDatasetBytes     = 16 << 10 // Bound CPU time per local training step.
 	MaxWorldSize        = 64
 )
 
@@ -195,20 +195,10 @@ func ComputeGradient(runID string, step uint64, rank int, model Model, tokens []
 			}
 			gradient.OutputBias[vocabularyIndex] += delta
 			for dimension := 0; dimension < model.EmbeddingDim; dimension++ {
-				gradient.OutputWeight[dimension*VocabularySize+vocabularyIndex] +=
-					model.Embedding[embeddingOffset+dimension] * delta
+				weightOffset := dimension*VocabularySize + vocabularyIndex
+				gradient.OutputWeight[weightOffset] += model.Embedding[embeddingOffset+dimension] * delta
+				gradient.Embedding[embeddingOffset+dimension] += model.OutputWeight[weightOffset] * delta
 			}
-		}
-		for dimension := 0; dimension < model.EmbeddingDim; dimension++ {
-			derivative := 0.0
-			for vocabularyIndex := 0; vocabularyIndex < VocabularySize; vocabularyIndex++ {
-				delta := probabilities[vocabularyIndex] / expTotal
-				if vocabularyIndex == target {
-					delta--
-				}
-				derivative += model.OutputWeight[dimension*VocabularySize+vocabularyIndex] * delta
-			}
-			gradient.Embedding[embeddingOffset+dimension] += derivative
 		}
 	}
 
