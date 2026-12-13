@@ -425,16 +425,16 @@ func TestControllerHostCanContributeToItsOwnCluster(t *testing.T) {
 
 	tasks, err := authority.CreateMatrixBatch(16, 55)
 	if err != nil { t.Fatal(err) }
-	claimed, err := authority.ClaimWorkloadTask(ControllerWorkerID, workload.ClaimRequest{
+	claimed, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{
 		CPUWorkers: 2, MemoryLimitBytes: 64 << 20,
 	})
 	if err != nil || claimed == nil { t.Fatalf("controller failed to claim local work: %+v, %v", claimed, err) }
-	if claimed.BatchID != tasks[0].BatchID || claimed.AssignedDeviceID != ControllerWorkerID {
+	if claimed.BatchID != tasks[0].BatchID || !claimed.AssignedController || claimed.AssignedDeviceID != "" {
 		t.Fatalf("unexpected controller task assignment: %+v", claimed)
 	}
 	result, err := workload.Execute(context.Background(), *claimed, policy)
 	if err != nil { t.Fatal(err) }
-	if err := authority.CompleteWorkloadTask(ControllerWorkerID, claimed.ID, workload.Completion{Result: result}); err != nil {
+	if err := authority.CompleteControllerWorkloadTask(claimed.ID, workload.Completion{Result: result}); err != nil {
 		t.Fatalf("controller host could not complete its task: %v", err)
 	}
 }
@@ -447,7 +447,7 @@ func TestDisablingControllerComputePolicyCancelsRunningTask(t *testing.T) {
 	if err := authority.SetControllerComputePolicy(enabled); err != nil { t.Fatal(err) }
 	tasks, err := authority.CreateMatrixBatch(16, 56)
 	if err != nil { t.Fatal(err) }
-	claimed, err := authority.ClaimWorkloadTask(ControllerWorkerID, workload.ClaimRequest{CPUWorkers: 2, MemoryLimitBytes: 64 << 20})
+	claimed, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{CPUWorkers: 2, MemoryLimitBytes: 64 << 20})
 	if err != nil || claimed == nil { t.Fatalf("claim = %+v, err=%v", claimed, err) }
 	if err := authority.SetControllerComputePolicy(disabled); err != nil { t.Fatal(err) }
 	result, err := workload.Execute(context.Background(), *claimed, enabled)
@@ -484,14 +484,22 @@ func TestControllerComputePolicySurvivesRestart(t *testing.T) {
 }
 
 
-func TestPairingRejectsReservedControllerWorkerIdentity(t *testing.T) {
-	authority, err := NewAuthority("reserved-worker-id")
+func TestControllerLikeDeviceIDCannotBypassMemberComputeOptIn(t *testing.T) {
+	authority, err := NewAuthority("controller-id-not-privileged")
 	if err != nil { t.Fatal(err) }
 	invitation, err := authority.CreateInvitation()
 	if err != nil { t.Fatal(err) }
-	request, _ := newDevice(t, invitation, ControllerWorkerID)
-	if _, err := authority.RequestPairing(request); err == nil {
-		t.Fatal("remote member was allowed to use the local controller worker identity")
+	deviceID := "__homecluster_controller__"
+	request, _ := newDevice(t, invitation, deviceID)
+	pending, err := authority.RequestPairing(request)
+	if err != nil { t.Fatal(err) }
+	if _, err := authority.ApprovePending(pending.RequestID); err != nil { t.Fatal(err) }
+	_, err = authority.ClaimWorkloadTask(deviceID, workload.ClaimRequest{
+		CPUWorkers: 1, MemoryLimitBytes: 64 << 20,
+	})
+	if err == nil {
+		t.Fatal("member with controller-like device ID bypassed its own compute opt-in")
 	}
 }
+
 
