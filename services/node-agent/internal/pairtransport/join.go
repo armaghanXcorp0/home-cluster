@@ -163,6 +163,12 @@ func ComputePolicyState() (workload.Policy, bool, error) {
 }
 
 func SetComputePolicy(policy workload.Policy) error {
+	if policy.Enabled {
+		availability := workerprocess.Availability()
+		if !availability.Available {
+			return fmt.Errorf("compute sharing cannot be enabled because OS CPU/memory enforcement is unavailable: %s",availability.Note)
+		}
+	}
 	_, err := updateMemberStateFile(func(member *memberState) error {
 		if policy.Enabled && (policy.CPUWorkers < 1 || policy.CPUWorkers > 64 || policy.MemoryLimitBytes < workload.MinimumMemory) {
 			return errors.New("compute policy is outside the supported CPU or memory limits")
