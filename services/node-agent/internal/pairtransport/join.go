@@ -264,8 +264,15 @@ func RunWorkerOnce(ctx context.Context) error {
 	if !isMember || !policy.Enabled {
 		return nil
 	}
-	controller, err := newControllerMemberClient(ctx)
+	snapshot, err := resources.Collect(ctx)
 	if err != nil {
+		return fmt.Errorf("inspect worker capacity: %w", err)
+	}
+	if err := workload.ValidatePolicy(policy, snapshot.CPU.LogicalProcessors, snapshot.Memory.AvailableBytes); err != nil {
+		return fmt.Errorf("worker capacity no longer meets its contribution policy: %w", err)
+	}
+	controller, err := newControllerMemberClient(ctx)
+ 	if err != nil {
 		return err
 	}
 	defer controller.close()
