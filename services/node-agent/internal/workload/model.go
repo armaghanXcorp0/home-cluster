@@ -71,6 +71,7 @@ type Task struct {
 	CreatedAtUTC     time.Time       `json:"created_at_utc"`
 	UpdatedAtUTC     time.Time       `json:"updated_at_utc"`
 	AssignedDeviceID string          `json:"assigned_device_id,omitempty"`
+	AssignedController bool          `json:"assigned_controller,omitempty"`
 	LeaseExpiresAt   time.Time       `json:"lease_expires_at_utc,omitempty"`
 	Attempts         int             `json:"attempts"`
 	Result           json.RawMessage `json:"result,omitempty"`
