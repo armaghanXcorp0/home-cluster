@@ -75,6 +75,9 @@ struct GPUDevice {
     driver: Option<String>,
     driver_version: Option<String>,
     vram_total_bytes: Option<u64>,
+    vram_used_bytes: Option<u64>,
+    utilization_percent: Option<f64>,
+    temperature_celsius: Option<f64>,
     detection_source: String,
 }
 
