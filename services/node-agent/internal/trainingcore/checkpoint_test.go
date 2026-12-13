@@ -104,7 +104,7 @@ func TestCheckpointRejectsUnknownPayloadFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload = bytes.TrimSuffix(payload, []byte("}"))
-	payload = append(payload, []byte(\`,"UnexpectedField":"must-not-be-ignored"}\`)...)
+	payload = append(payload, []byte(",\"UnexpectedField\":\"must-not-be-ignored\"}")...)
 	digest := sha256.Sum256(payload)
 	envelope, err := json.Marshal(checkpointEnvelope{
 		FormatVersion: CheckpointFormatVersion,
