@@ -248,6 +248,7 @@ fn set_resource_sharing_enabled(enabled: bool) -> Result<ResourceSharingState, S
 
 fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
     let allowed = path == "/v1/compute/policy"
+        || path == "/v1/training/runtime"
         || path == "/v1/tasks"
         || path.strip_prefix("/v1/tasks/").map(|tail| {
             let parts: Vec<&str> = tail.split('/').collect();
@@ -282,6 +283,11 @@ fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<V
     }
     response.json::<Value>()
         .map_err(|_| "The local agent returned an invalid workload response.".to_string())
+}
+
+#[tauri::command]
+fn get_training_runtime() -> Result<Value, String> {
+    workload_request(Method::GET, "/v1/training/runtime", None)
 }
 
 #[tauri::command]
@@ -658,6 +664,7 @@ fn main() {
             get_resource_sharing_state,
             set_resource_sharing_enabled,
             get_compute_policy,
+            get_training_runtime,
             set_compute_policy,
             list_workload_tasks,
             create_matrix_workload,
