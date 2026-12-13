@@ -1,13 +1,17 @@
 package pairing
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
 
 func newDevice(t *testing.T, invitation Invitation, deviceID string) (PairingRequest, ed25519.PublicKey) {
@@ -241,3 +245,96 @@ func TestMemberHeartbeatOnlineStateAndRevocation(t *testing.T) {
 		t.Fatalf("revoked member should be offline: %+v", members)
 	}
 }
+
+func approveWorkloadTestDevice(t *testing.T, authority *Authority, deviceID string) {
+	t.Helper()
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	request, _ := newDevice(t, invitation, deviceID)
+	pending, err := authority.RequestPairing(request)
+	if err != nil { t.Fatal(err) }
+	if _, err := authority.ApprovePending(pending.RequestID); err != nil { t.Fatal(err) }
+}
+
+func TestWorkloadQueueClaimsVerifiesAndCancelsTasks(t *testing.T) {
+	authority, err := NewAuthority("workload-cluster")
+	if err != nil { t.Fatal(err) }
+	approveWorkloadTestDevice(t, authority, "worker-one")
+
+	task, err := authority.CreateWorkloadTask(workload.KindMatrixMultiply, json.RawMessage(`{"size":16,"seed":42}`))
+	if err != nil { t.Fatal(err) }
+	claimed, err := authority.ClaimWorkloadTask("worker-one", workload.ClaimRequest{
+		CPUWorkers: 2, MemoryLimitBytes: 64 << 20,
+	})
+	if err != nil { t.Fatal(err) }
+	if claimed == nil || claimed.ID != task.ID || claimed.Status != workload.StatusRunning || claimed.Attempts != 1 {
+		t.Fatalf("unexpected claimed workload: %+v", claimed)
+	}
+
+	result, err := workload.Execute(context.Background(), *claimed, workload.Policy{
+		Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 64 << 20,
+	})
+	if err != nil { t.Fatal(err) }
+	if err := authority.CompleteWorkloadTask("worker-one", task.ID, workload.Completion{Result: result}); err != nil {
+		t.Fatalf("complete verified workload: %v", err)
+	}
+
+	tasks := authority.ListWorkloadTasks()
+	var completed *workload.Task
+	for i := range tasks {
+		if tasks[i].ID == task.ID { completed = &tasks[i] }
+	}
+	if completed == nil || completed.Status != workload.StatusCompleted || len(completed.Result) == 0 {
+		t.Fatalf("completed workload was not persisted: %+v", completed)
+	}
+	var matrixResult workload.MatrixMultiplyResult
+	if err := json.Unmarshal(completed.Result, &matrixResult); err != nil { t.Fatal(err) }
+	if !matrixResult.Verified { t.Fatal("controller did not preserve verified result") }
+
+	queued, err := authority.CreateWorkloadTask(workload.KindMatrixMultiply, json.RawMessage(`{"size":8,"seed":1}`))
+	if err != nil { t.Fatal(err) }
+	if err := authority.CancelWorkloadTask(queued.ID); err != nil { t.Fatal(err) }
+	for _, item := range authority.ListWorkloadTasks() {
+		if item.ID == queued.ID && item.Status != workload.StatusCancelled {
+			t.Fatalf("queued task cancellation status = %q", item.Status)
+		}
+	}
+}
+
+func TestWorkloadTaskIsRequeuedAfterLeaseExpires(t *testing.T) {
+	authority, err := NewAuthority("lease-cluster")
+	if err != nil { t.Fatal(err) }
+	now := time.Now().UTC()
+	authority.now = func() time.Time { return now }
+	approveWorkloadTestDevice(t, authority, "worker-one")
+	approveWorkloadTestDevice(t, authority, "worker-two")
+
+	task, err := authority.CreateWorkloadTask(workload.KindMatrixMultiply, json.RawMessage(`{"size":8,"seed":3}`))
+	if err != nil { t.Fatal(err) }
+	first, err := authority.ClaimWorkloadTask("worker-one", workload.ClaimRequest{CPUWorkers: 1, MemoryLimitBytes: 64 << 20})
+	if err != nil || first == nil { t.Fatalf("first claim = %+v, err=%v", first, err) }
+	now = now.Add(workload.LeaseDuration + time.Second)
+	second, err := authority.ClaimWorkloadTask("worker-two", workload.ClaimRequest{CPUWorkers: 1, MemoryLimitBytes: 64 << 20})
+	if err != nil { t.Fatal(err) }
+	if second == nil || second.ID != task.ID || second.AssignedDeviceID != "worker-two" || second.Attempts != 2 {
+		t.Fatalf("expired task was not safely reclaimed: %+v", second)
+	}
+}
+
+func TestRevokingWorkerRequeuesItsActiveTask(t *testing.T) {
+	authority, err := NewAuthority("revoke-workload-cluster")
+	if err != nil { t.Fatal(err) }
+	approveWorkloadTestDevice(t, authority, "worker-one")
+	approveWorkloadTestDevice(t, authority, "worker-two")
+	task, err := authority.CreateWorkloadTask(workload.KindMatrixMultiply, json.RawMessage(`{"size":8,"seed":9}`))
+	if err != nil { t.Fatal(err) }
+	claimed, err := authority.ClaimWorkloadTask("worker-one", workload.ClaimRequest{CPUWorkers: 1, MemoryLimitBytes: 64 << 20})
+	if err != nil || claimed == nil { t.Fatalf("claim = %+v, err=%v", claimed, err) }
+	if err := authority.RevokeDevice("worker-one"); err != nil { t.Fatal(err) }
+	reclaimed, err := authority.ClaimWorkloadTask("worker-two", workload.ClaimRequest{CPUWorkers: 1, MemoryLimitBytes: 64 << 20})
+	if err != nil { t.Fatal(err) }
+	if reclaimed == nil || reclaimed.ID != task.ID || reclaimed.AssignedDeviceID != "worker-two" {
+		t.Fatalf("active task was not requeued after revocation: %+v", reclaimed)
+	}
+}
+
