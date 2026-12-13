@@ -90,7 +90,7 @@ func TestFailedTrainingBatchCanBeRetriedWithoutAdvancingModel(t *testing.T) {
 	if failed.Status!=trainingRunFailed || failed.NextStep!=0 || failed.ModelSHA256!=initial.ModelSHA256 {
 		t.Fatalf("failed run advanced model state: %+v",failed)
 	}
-	ready,tasks,err:=authority.QueueTinyByteLMTrainingStep("retry-run",9,[]byte("retry this tiny batch safely"),2)
+	ready,tasks,err:=authority.QueueTinyByteLMTrainingStep("retry-run",9,[]byte("retry this tiny batch safely"),1)
 	if err!=nil { t.Fatal(err) }
 	if ready.Status!=trainingRunRunning || len(tasks)!=1 { t.Fatalf("failed step could not be retried: %+v",ready) }
 }
