@@ -53,6 +53,30 @@ type WorkloadTask = {
   result?: { size: number; row_start: number; row_end: number; sha256: string; operations: number; verified: boolean };
   error?: string;
 };
+type TrainingRuntimeDevice = {
+  name: string;
+  backend: string;
+  memory_bytes?: number;
+};
+type TrainingRuntime = {
+  status: string;
+  platform: string;
+  python_executable?: string;
+  python_version?: string;
+  pytorch_version?: string;
+  distributed_available: boolean;
+  gloo_available: boolean;
+  nccl_available: boolean;
+  cuda_version?: string;
+  rocm_version?: string;
+  cuda_available: boolean;
+  directml_available: boolean;
+  devices?: TrainingRuntimeDevice[];
+  cpu_training: string;
+  gpu_training: string;
+  notes?: string[];
+  probed_at_utc: string;
+};
 type MatrixBatchSummary = {
   batch_id: string;
   size: number;
@@ -121,6 +145,27 @@ function App() {
   const [workloadError, setWorkloadError] = useState("");
   const [matrixSize, setMatrixSize] = useState(32);
   const [matrixSeed, setMatrixSeed] = useState(42);
+  const [trainingRuntime, setTrainingRuntime] = useState<TrainingRuntime | null>(null);
+  const [trainingRuntimeLoading, setTrainingRuntimeLoading] = useState(false);
+  const [trainingRuntimeError, setTrainingRuntimeError] = useState("");
+
+  const refreshTrainingRuntime = useCallback(async () => {
+    if (agentState !== "connected") {
+      setTrainingRuntime(null);
+      setTrainingRuntimeError("Connect the local HomeCluster agent to inspect this computer's training runtime.");
+      return;
+    }
+    setTrainingRuntimeLoading(true);
+    try {
+      const result = await invoke<TrainingRuntime>("get_training_runtime");
+      setTrainingRuntime(result);
+      setTrainingRuntimeError("");
+    } catch (error) {
+      setTrainingRuntimeError(typeof error === "string" ? error : "Could not inspect the local training runtime.");
+    } finally {
+      setTrainingRuntimeLoading(false);
+    }
+  }, [agentState]);
 
   const refreshComputePolicy = useCallback(async () => {
     try {
@@ -193,9 +238,14 @@ function App() {
   useEffect(() => {
     if (screen !== "workloads") return;
     void refreshWorkloads();
-    const timer = window.setInterval(() => void refreshWorkloads(), 3000);
-    return () => window.clearInterval(timer);
-  }, [screen, agentState, clusterState?.configured]);
+    void refreshTrainingRuntime();
+    const queueTimer = window.setInterval(() => void refreshWorkloads(), 3000);
+    const runtimeTimer = window.setInterval(() => void refreshTrainingRuntime(), 60000);
+    return () => {
+      window.clearInterval(queueTimer);
+      window.clearInterval(runtimeTimer);
+    };
+  }, [screen, agentState, clusterState?.configured, refreshTrainingRuntime]);
 
   const checkAgent = async () => {
     setAgentState("checking");
@@ -925,6 +975,43 @@ function App() {
               <h1>Cluster workloads.</h1>
               <p>Queue a matrix benchmark. HomeCluster splits it into row ranges so multiple opted-in computers can calculate different parts at the same time over the encrypted cluster connection.</p>
             </div>
+            <section className="panel training-runtime-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">LOCAL FRAMEWORK DETECTION</div><h2>Training runtime readiness</h2></div>
+                <button className="button button--secondary device-action-button" disabled={trainingRuntimeLoading || agentState !== "connected"} onClick={() => void refreshTrainingRuntime()}>{trainingRuntimeLoading ? "Checking…" : "Recheck runtime"}</button>
+              </div>
+              {trainingRuntimeError && <p className="resource-inline-error">{trainingRuntimeError}</p>}
+              {trainingRuntimeLoading && !trainingRuntime ? (
+                <p className="member-empty">Checking installed Python and machine-learning libraries…</p>
+              ) : trainingRuntime ? (
+                <>
+                  <div className="training-runtime-grid">
+                    <div><span>Python 3</span><strong>{trainingRuntime.python_version || "Not detected"}</strong></div>
+                    <div><span>PyTorch</span><strong>{trainingRuntime.pytorch_version || "Not detected"}</strong></div>
+                    <div><span>CPU distributed</span><strong>{trainingRuntime.cpu_training === "available" ? "Gloo available" : trainingRuntime.cpu_training === "experimental" ? "Experimental" : "Not ready"}</strong></div>
+                    <div><span>GPU runtime</span><strong>{trainingRuntime.cuda_available ? (trainingRuntime.rocm_version ? "ROCm" : "CUDA") : trainingRuntime.directml_available ? "DirectML (local)" : "Not ready"}</strong></div>
+                  </div>
+                  {trainingRuntime.devices && trainingRuntime.devices.length > 0 && (
+                    <div className="training-device-list">
+                      {trainingRuntime.devices.map((device, index) => (
+                        <div key={device.name + index}>
+                          <strong>{device.name}</strong>
+                          <span>{device.backend.toUpperCase()}{device.memory_bytes ? " · " + formatBytes(device.memory_bytes) : ""}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {trainingRuntime.notes && trainingRuntime.notes.length > 0 && (
+                    <ul className="training-runtime-notes">
+                      {trainingRuntime.notes.map((note, index) => <li key={index}>{note}</li>)}
+                    </ul>
+                  )}
+                  <p className="resource-note">This is a capability check only. It does not install PyTorch, start a training job or prove that a multi-node GPU backend is compatible. HomeCluster training communication will use authenticated encrypted transport, not exposed PyTorch peer ports.</p>
+                </>
+              ) : (
+                <p className="member-empty">Training runtime has not been checked yet.</p>
+              )}
+            </section>
             <section className="panel workload-create-panel">
               <div className="panel-heading">
                 <div><div className="eyebrow">SAFE TEST WORKLOAD</div><h2>Run a matrix benchmark</h2></div>
