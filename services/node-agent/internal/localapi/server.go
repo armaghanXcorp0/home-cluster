@@ -3,6 +3,7 @@ package localapi
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/hex"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/artifactstore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/clusterstate"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/discovery"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
@@ -47,6 +49,7 @@ type Server struct {
 	resourceCollector func(context.Context) (resources.Snapshot, error)
 	clusterStore      *clusterstate.Store
 	storageStore      *storage.Store
+	artifactStore     *artifactstore.Store
 	pairingMu         sync.Mutex
 	pairing           *pairing.Authority
 	pairingID         string
@@ -69,9 +72,13 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	if err != nil {
 		return nil, fmt.Errorf("initialize private shared-folder storage: %w", err)
 	}
+	artifactStore, err := artifactstore.NewForCurrentUser()
+	if err != nil {
+		return nil, fmt.Errorf("initialize private artifact storage: %w", err)
+	}
 	server := &Server{
 		token: token, version: version, collector: collector,
-		resourceCollector: resources.Collect, clusterStore: clusterStore, storageStore: storageStore,
+		resourceCollector: resources.Collect, clusterStore: clusterStore, storageStore: storageStore, artifactStore: artifactStore,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/health", server.handleHealth)
@@ -83,6 +90,8 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/tasks/", server.handleTask)
 	mux.HandleFunc("/v1/storage/shares", server.handleStorageShares)
 	mux.HandleFunc("/v1/storage/shares/", server.handleStorageShare)
+	mux.HandleFunc("/v1/artifacts", server.handleArtifacts)
+	mux.HandleFunc("/v1/artifacts/", server.handleArtifact)
 	mux.HandleFunc("/v1/cluster", server.handleCluster)
 	mux.HandleFunc("/v1/pairing/", server.handlePairing)
 	mux.HandleFunc("/v1/join", server.handleJoin)
@@ -347,6 +356,149 @@ func (s *Server) handleStorageShare(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+
+// handleArtifacts exposes the current user's private artifact staging store
+// through the authenticated loopback API. Cluster transfer uses separate
+// pinned mTLS requests and never exposes the local bearer token to peers.
+func (s *Server) handleArtifacts(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		manifests, err := s.artifactStore.List("local")
+		if err != nil {
+			http.Error(w, "could not list local artifacts", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"artifacts": manifests})
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		var manifest artifactstore.ManifestRequest
+		if err := decoder.Decode(&manifest); err != nil {
+			http.Error(w, "invalid artifact manifest", http.StatusBadRequest)
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			http.Error(w, "artifact manifest must contain one JSON object", http.StatusBadRequest)
+			return
+		}
+		created, err := s.artifactStore.Create("local", manifest)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, created)
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleArtifact(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/artifacts/"), "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.NotFound(w, r)
+		return
+	}
+	id := parts[0]
+	if len(parts) == 1 && r.Method == http.MethodGet {
+		manifest, err := s.artifactStore.Get("local", id)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, manifest)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "complete" && r.Method == http.MethodPost {
+		manifest, err := s.artifactStore.Finalize("local", id)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, manifest)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "publish" && r.Method == http.MethodPost {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		manifest, err := pairtransport.PublishArtifact(ctx, id)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, manifest)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "sync" && r.Method == http.MethodPost {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		manifest, err := pairtransport.SyncArtifact(ctx, id)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, manifest)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "delete" && r.Method == http.MethodPost {
+		if err := s.artifactStore.Delete("local", id); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if len(parts) == 3 && parts[1] == "chunks" {
+		index, err := strconv.Atoi(parts[2])
+		if err != nil || index < 0 {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.Method {
+		case http.MethodPost:
+			r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+			decoder := json.NewDecoder(r.Body)
+			decoder.DisallowUnknownFields()
+			var request struct { DataBase64 string `json:"data_base64"` }
+			if err := decoder.Decode(&request); err != nil {
+				http.Error(w, "invalid artifact chunk request", http.StatusBadRequest)
+				return
+			}
+			if err := decoder.Decode(&struct{}{}); err != io.EOF {
+				http.Error(w, "artifact chunk request must contain one JSON object", http.StatusBadRequest)
+				return
+			}
+			data, err := base64.StdEncoding.DecodeString(request.DataBase64)
+			if err != nil || len(data) == 0 || int64(len(data)) > artifactstore.ChunkSize {
+				http.Error(w, "artifact chunk data is invalid or too large", http.StatusBadRequest)
+				return
+			}
+			if err := s.artifactStore.PutChunk("local", id, index, int64(len(data)), strings.NewReader(string(data))); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodGet:
+			data, err := s.artifactStore.ReadChunk("local", id, index)
+			if err != nil {
+				http.Error(w, "artifact chunk is unavailable", http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			_, _ = w.Write(data)
+		default:
+			w.Header().Set("Allow", "GET, POST")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+		return
+	}
+	http.NotFound(w, r)
 }
 
 func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
