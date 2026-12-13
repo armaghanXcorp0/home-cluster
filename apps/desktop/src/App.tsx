@@ -35,6 +35,9 @@ type ComputePolicyResponse = {
   available_memory_bytes: number;
   minimum_memory_bytes: number;
   memory_limit_is_advisory: boolean;
+  hard_resource_limits_available: boolean;
+  resource_limit_backend: string;
+  resource_limit_note: string;
 };
 type WorkloadTask = {
   id: string;
@@ -766,7 +769,7 @@ function App() {
                     <small>{formatBytes(computeCapacity.available_memory_bytes)} RAM currently available. Maximum setting is 80% of this reading.</small>
                   </label>
                 </div>
-                <p className="resource-note">Important: these are HomeCluster task-admission limits. They do not yet hard-throttle other apps or reserve RAM at the operating-system level. Settings are rechecked before a task is claimed.</p>
+                <p className="resource-note">{computeCapacity.hard_resource_limits_available ? `Each workload runs in an OS-isolated process using ${computeCapacity.resource_limit_backend} for the selected CPU quota and memory ceiling. If the OS cannot apply either limit, that task will not run.` : `Hard CPU/RAM enforcement is unavailable, so this computer will not claim compute tasks. ${computeCapacity.resource_limit_note}`}</p>
                 {computeError && <div className="resource-inline-error" role="alert">{computeError}</div>}
                 <button className="button button--primary" disabled={computeSaving || computeCapacity.logical_processors < 1} onClick={() => void saveComputePolicy()}>{computeSaving ? "Saving settings…" : "Save compute settings"}</button>
               </section>
