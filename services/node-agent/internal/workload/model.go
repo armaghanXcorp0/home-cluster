@@ -19,6 +19,7 @@ import (
 
 const (
 	KindMatrixMultiply = "matrix-multiply"
+	MatrixShardRows = 8
 
 	StatusQueued          = "queued"
 	StatusRunning         = "running"
@@ -44,19 +45,25 @@ type Policy struct {
 }
 
 type MatrixMultiplyPayload struct {
-	Size int   `json:"size"`
-	Seed int64 `json:"seed"`
+	Size     int   `json:"size"`
+	Seed     int64 `json:"seed"`
+	RowStart int   `json:"row_start,omitempty"`
+	RowEnd   int   `json:"row_end,omitempty"`
 }
 
 type MatrixMultiplyResult struct {
-	Size       int    `json:"size"`
-	SHA256     string `json:"sha256"`
-	Operations uint64 `json:"operations"`
-	Verified   bool   `json:"verified"`
+	Size       int      `json:"size"`
+	RowStart   int      `json:"row_start"`
+	RowEnd     int      `json:"row_end"`
+	SHA256     string   `json:"sha256"`
+	Operations uint64   `json:"operations"`
+	Values     []uint64 `json:"values"`
+	Verified   bool     `json:"verified"`
 }
 
 type Task struct {
 	ID               string          `json:"id"`
+	BatchID          string          `json:"batch_id,omitempty"`
 	Kind             string          `json:"kind"`
 	Payload          json.RawMessage `json:"payload"`
 	Status           string          `json:"status"`
@@ -67,6 +74,19 @@ type Task struct {
 	Attempts         int             `json:"attempts"`
 	Result           json.RawMessage `json:"result,omitempty"`
 	Error            string          `json:"error,omitempty"`
+}
+
+type MatrixBatchSummary struct {
+	BatchID          string    `json:"batch_id"`
+	Size             int       `json:"size"`
+	Seed             int64     `json:"seed"`
+	TotalShards      int       `json:"total_shards"`
+	CompletedShards  int       `json:"completed_shards"`
+	Status           string    `json:"status"`
+	AggregateSHA256  string    `json:"aggregate_sha256,omitempty"`
+	Operations       uint64    `json:"operations"`
+	CreatedAtUTC     time.Time `json:"created_at_utc"`
+	UpdatedAtUTC     time.Time `json:"updated_at_utc"`
 }
 
 type Completion struct {
@@ -83,25 +103,79 @@ func DefaultPolicy() Policy {
 	return Policy{Enabled: false, CPUWorkers: 1, MemoryLimitBytes: MinimumMemory}
 }
 
+func newRandomID() (string, error) {
+	idBytes := make([]byte, 16)
+	if _, err := rand.Read(idBytes); err != nil {
+		return "", fmt.Errorf("generate workload ID: %w", err)
+	}
+	return hex.EncodeToString(idBytes), nil
+}
+
 func NewTask(kind string, payload json.RawMessage, now time.Time) (Task, error) {
 	if err := ValidatePayload(kind, payload); err != nil {
 		return Task{}, err
 	}
-	idBytes := make([]byte, 16)
-	if _, err := rand.Read(idBytes); err != nil {
-		return Task{}, fmt.Errorf("generate workload ID: %w", err)
+	id, err := newRandomID()
+	if err != nil {
+		return Task{}, err
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
 	return Task{
-		ID: hex.EncodeToString(idBytes),
-		Kind: kind,
+		ID: id, Kind: kind,
 		Payload: append(json.RawMessage(nil), payload...),
 		Status: StatusQueued,
 		CreatedAtUTC: now.UTC(),
 		UpdatedAtUTC: now.UTC(),
 	}, nil
+}
+
+// NewMatrixBatch splits one deterministic matrix output into independent,
+// fixed-size row shards. Different LAN workers can calculate these shards at
+// the same time; the controller later verifies and joins their ordered output.
+func NewMatrixBatch(size int, seed int64, now time.Time) ([]Task, error) {
+	if size < 8 || size > MaxMatrixSize {
+		return nil, fmt.Errorf("matrix size must be between 8 and %d", MaxMatrixSize)
+	}
+	if seed < -1_000_000_000 || seed > 1_000_000_000 {
+		return nil, errors.New("matrix seed must be between -1000000000 and 1000000000")
+	}
+	batchID, err := newRandomID()
+	if err != nil {
+		return nil, err
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	tasks := make([]Task, 0, (size+MatrixShardRows-1)/MatrixShardRows)
+	for start := 0; start < size; start += MatrixShardRows {
+		end := min(start+MatrixShardRows, size)
+		payload, err := json.Marshal(MatrixMultiplyPayload{
+			Size: size, Seed: seed, RowStart: start, RowEnd: end,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("encode matrix shard: %w", err)
+		}
+		task, err := NewTask(KindMatrixMultiply, payload, now)
+		if err != nil {
+			return nil, err
+		}
+		task.BatchID = batchID
+		tasks = append(tasks, task)
+	}
+	return tasks, nil
+}
+
+func matrixBounds(input MatrixMultiplyPayload) (int, int, error) {
+	start, end := input.RowStart, input.RowEnd
+	if start == 0 && end == 0 {
+		end = input.Size
+	}
+	if start < 0 || end <= start || end > input.Size {
+		return 0, 0, errors.New("matrix row range is invalid")
+	}
+	return start, end, nil
 }
 
 func ValidatePayload(kind string, payload json.RawMessage) error {
@@ -125,6 +199,9 @@ func ValidatePayload(kind string, payload json.RawMessage) error {
 		if input.Seed < -1_000_000_000 || input.Seed > 1_000_000_000 {
 			return errors.New("matrix seed must be between -1000000000 and 1000000000")
 		}
+		if _, _, err := matrixBounds(input); err != nil {
+			return err
+		}
 		return nil
 	default:
 		return fmt.Errorf("unsupported workload kind %q", kind)
@@ -141,9 +218,12 @@ func EstimatedMemoryBytes(task Task) (uint64, error) {
 		if err := json.Unmarshal(task.Payload, &input); err != nil {
 			return 0, errors.New("matrix workload payload is invalid")
 		}
-		cells := uint64(input.Size) * uint64(input.Size)
-		// The runner stores one output matrix and accounts for bounded runtime
-		// overhead. Input matrices are generated on demand, not materialized.
+		start, end, err := matrixBounds(input)
+		if err != nil {
+			return 0, err
+		}
+		cells := uint64(end-start) * uint64(input.Size)
+		// Account for the shard output and bounded Go runtime overhead.
 		return cells*8 + (8 << 20), nil
 	default:
 		return 0, errors.New("unsupported workload kind")
@@ -169,8 +249,8 @@ func ValidatePolicy(policy Policy, logicalProcessors int, availableMemory uint64
 	return nil
 }
 
-// Execute runs only an allow-listed built-in task. The worker never evaluates
-// user-supplied code, invokes a shell, or launches an uploaded executable.
+// Execute runs only an allow-listed built-in task. It never evaluates user
+// code, invokes a shell, or launches an uploaded executable.
 func Execute(ctx context.Context, task Task, policy Policy) (json.RawMessage, error) {
 	if err := ValidatePayload(task.Kind, task.Payload); err != nil {
 		return nil, err
@@ -204,25 +284,30 @@ func executeMatrixMultiply(ctx context.Context, payload json.RawMessage, workers
 	if err := ValidatePayload(KindMatrixMultiply, payload); err != nil {
 		return nil, err
 	}
-	size := input.Size
-	if workers > size {
-		workers = size
+	start, end, err := matrixBounds(input)
+	if err != nil {
+		return nil, err
 	}
-	values := make([]uint64, size*size)
+	rowCount := end-start
+	if workers > rowCount {
+		workers = rowCount
+	}
+	values := make([]uint64, rowCount*input.Size)
 	var wg sync.WaitGroup
 	errCh := make(chan error, workers)
 	for worker := 0; worker < workers; worker++ {
 		wg.Add(1)
-		go func(firstRow int) {
+		go func(firstOffset int) {
 			defer wg.Done()
-			for row := firstRow; row < size; row += workers {
+			for offset := firstOffset; offset < rowCount; offset += workers {
 				if err := ctx.Err(); err != nil {
 					errCh <- err
 					return
 				}
-				for col := 0; col < size; col++ {
+				row := start+offset
+				for col := 0; col < input.Size; col++ {
 					sum := 0.0
-					for k := 0; k < size; k++ {
+					for k := 0; k < input.Size; k++ {
 						if k&255 == 0 {
 							if err := ctx.Err(); err != nil {
 								errCh <- err
@@ -233,7 +318,7 @@ func executeMatrixMultiply(ctx context.Context, payload json.RawMessage, workers
 						right := matrixValue(input.Seed, k, col, 1)
 						sum += left * right
 					}
-					values[row*size+col] = math.Float64bits(sum)
+					values[offset*input.Size+col] = math.Float64bits(sum)
 				}
 			}
 		}(worker)
@@ -253,18 +338,20 @@ func executeMatrixMultiply(ctx context.Context, payload json.RawMessage, workers
 		_, _ = hash.Write(encoded[:])
 	}
 	result := MatrixMultiplyResult{
-		Size: size,
+		Size: input.Size, RowStart: start, RowEnd: end,
 		SHA256: hex.EncodeToString(hash.Sum(nil)),
-		Operations: uint64(size) * uint64(size) * uint64(2*size-1),
-		Verified: true,
+		Operations: uint64(rowCount)*uint64(input.Size)*uint64(2*input.Size-1),
+		Values: values, Verified: true,
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return nil, err
 	}
+	if len(raw) > MaxResultBytes {
+		return nil, errors.New("matrix shard output exceeds the result size limit")
+	}
 	return raw, nil
 }
-
 
 func VerifyResult(task Task, raw json.RawMessage) error {
 	if len(raw) == 0 || len(raw) > MaxResultBytes {
@@ -277,8 +364,13 @@ func VerifyResult(task Task, raw json.RawMessage) error {
 		return errors.New("no verifier is available for this workload kind")
 	}
 	var received MatrixMultiplyResult
-	if err := json.Unmarshal(raw, &received); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&received); err != nil {
 		return errors.New("matrix workload result is invalid")
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("matrix workload result must contain one JSON object")
 	}
 	if !received.Verified || len(received.SHA256) != 64 {
 		return errors.New("matrix workload result is missing its output digest")
@@ -294,10 +386,80 @@ func VerifyResult(task Task, raw json.RawMessage) error {
 	if err := json.Unmarshal(expectedRaw, &expected); err != nil {
 		return errors.New("could not decode the controller verification result")
 	}
-	if received.Size != expected.Size || received.Operations != expected.Operations || received.SHA256 != expected.SHA256 {
+	if received.Size != expected.Size || received.RowStart != expected.RowStart ||
+		received.RowEnd != expected.RowEnd || received.Operations != expected.Operations ||
+		received.SHA256 != expected.SHA256 || len(received.Values) != len(expected.Values) {
 		return errors.New("worker output did not match the controller's deterministic verification")
 	}
+	for i := range expected.Values {
+		if received.Values[i] != expected.Values[i] {
+			return errors.New("worker output matrix values did not match controller verification")
+		}
+	}
 	return nil
+}
+
+// SummarizeMatrixBatches combines fully verified row shards in row order. The
+// digest is over the entire result matrix, not an order-dependent list of
+// per-worker digest strings.
+func SummarizeMatrixBatches(tasks []Task) []MatrixBatchSummary {
+	groups := make(map[string][]Task)
+	for _, task := range tasks {
+		if task.BatchID != "" && task.Kind == KindMatrixMultiply {
+			groups[task.BatchID] = append(groups[task.BatchID], task)
+		}
+	}
+	summaries := make([]MatrixBatchSummary, 0, len(groups))
+	for batchID, items := range groups {
+		sort.Slice(items, func(i,j int) bool {
+			var a,b MatrixMultiplyPayload
+			_ = json.Unmarshal(items[i].Payload,&a)
+			_ = json.Unmarshal(items[j].Payload,&b)
+			return a.RowStart < b.RowStart
+		})
+		var first MatrixMultiplyPayload
+		_ = json.Unmarshal(items[0].Payload,&first)
+		summary := MatrixBatchSummary{
+			BatchID: batchID, Size:first.Size, Seed:first.Seed,
+			TotalShards:len(items), Status:StatusRunning,
+			CreatedAtUTC:items[0].CreatedAtUTC, UpdatedAtUTC:items[0].UpdatedAtUTC,
+		}
+		for _, task := range items {
+			if task.CreatedAtUTC.Before(summary.CreatedAtUTC) { summary.CreatedAtUTC=task.CreatedAtUTC }
+			if task.UpdatedAtUTC.After(summary.UpdatedAtUTC) { summary.UpdatedAtUTC=task.UpdatedAtUTC }
+			if task.Status == StatusFailed { summary.Status=StatusFailed }
+			if task.Status == StatusCancelled { summary.Status=StatusCancelled }
+			if task.Status == StatusCompleted { summary.CompletedShards++ }
+		}
+		if summary.Status != StatusFailed && summary.Status != StatusCancelled && summary.CompletedShards == summary.TotalShards {
+			hash := sha256.New()
+			var encoded [8]byte
+			valid := true
+			for _, task := range items {
+				var output MatrixMultiplyResult
+				if err := json.Unmarshal(task.Result,&output); err != nil ||
+					output.RowStart < 0 || output.RowEnd <= output.RowStart ||
+					len(output.Values) != (output.RowEnd-output.RowStart)*output.Size {
+					valid=false
+					break
+				}
+				for _, value := range output.Values {
+					binary.LittleEndian.PutUint64(encoded[:],value)
+					_,_ = hash.Write(encoded[:])
+				}
+				summary.Operations += output.Operations
+			}
+			if valid {
+				summary.Status=StatusCompleted
+				summary.AggregateSHA256=hex.EncodeToString(hash.Sum(nil))
+			} else {
+				summary.Status=StatusFailed
+			}
+		}
+		summaries=append(summaries,summary)
+	}
+	sort.Slice(summaries,func(i,j int) bool { return summaries[i].CreatedAtUTC.After(summaries[j].CreatedAtUTC) })
+	return summaries
 }
 
 func matrixValue(seed int64, row, col, stream int) float64 {
