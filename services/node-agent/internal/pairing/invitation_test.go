@@ -389,3 +389,30 @@ func TestControllerComputePolicyPersistence(t *testing.T) {
 	}
 }
 
+
+func TestMatrixBatchShardsCanBeClaimedBySeparateWorkers(t *testing.T) {
+	authority, err := NewAuthority("distributed-matrix-cluster")
+	if err != nil { t.Fatal(err) }
+	approveWorkloadTestDevice(t, authority, "matrix-worker-one")
+	approveWorkloadTestDevice(t, authority, "matrix-worker-two")
+	tasks, err := authority.CreateMatrixBatch(32, 99)
+	if err != nil { t.Fatal(err) }
+	if len(tasks) != 4 { t.Fatalf("expected four row shards, got %d", len(tasks)) }
+
+	capacity := workload.ClaimRequest{CPUWorkers: 2, MemoryLimitBytes: 64 << 20}
+	first, err := authority.ClaimWorkloadTask("matrix-worker-one", capacity)
+	if err != nil { t.Fatal(err) }
+	second, err := authority.ClaimWorkloadTask("matrix-worker-two", capacity)
+	if err != nil { t.Fatal(err) }
+	if first == nil || second == nil { t.Fatalf("expected two workers to claim a shard: first=%+v second=%+v", first, second) }
+	if first.BatchID != second.BatchID || first.ID == second.ID {
+		t.Fatalf("workers did not claim separate tasks from the same batch: %+v / %+v", first, second)
+	}
+	var firstPayload, secondPayload workload.MatrixMultiplyPayload
+	_ = json.Unmarshal(first.Payload, &firstPayload)
+	_ = json.Unmarshal(second.Payload, &secondPayload)
+	if firstPayload.RowStart == secondPayload.RowStart || firstPayload.RowEnd == secondPayload.RowEnd {
+		t.Fatalf("workers were assigned overlapping row ranges: %+v / %+v", firstPayload, secondPayload)
+	}
+}
+
