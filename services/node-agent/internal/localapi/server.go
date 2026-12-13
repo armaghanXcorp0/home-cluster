@@ -430,7 +430,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, map[string]any{"tasks": authority.ListWorkloadTasks()})
+		writeJSON(w, map[string]any{"tasks": authority.ListWorkloadTasks(), "batches": authority.ListWorkloadBatches()})
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, workload.MaxPayloadBytes+(4<<10))
 		decoder := json.NewDecoder(r.Body)
@@ -447,13 +447,30 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "workload request must contain one JSON object", http.StatusBadRequest)
 			return
 		}
-		task, err := authority.CreateWorkloadTask(request.Kind, request.Payload)
+		if request.Kind != workload.KindMatrixMultiply {
+			http.Error(w, "unsupported workload kind", http.StatusBadRequest)
+			return
+		}
+		if err := workload.ValidatePayload(request.Kind, request.Payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var matrix workload.MatrixMultiplyPayload
+		if err := json.Unmarshal(request.Payload, &matrix); err != nil || matrix.RowStart != 0 || matrix.RowEnd != 0 {
+			http.Error(w, "matrix batch requests must describe the complete matrix, not an individual row shard", http.StatusBadRequest)
+			return
+		}
+		tasks, err := authority.CreateMatrixBatch(matrix.Size, matrix.Seed)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)
-		writeJSON(w, task)
+		writeJSON(w, map[string]any{
+			"batch_id": tasks[0].BatchID,
+			"shard_count": len(tasks),
+			"tasks": tasks,
+		})
 	default:
 		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
