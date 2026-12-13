@@ -746,6 +746,10 @@ func (a *Authority) CancelWorkloadTask(taskID string) error {
 		return errors.New("a completed workload task cannot be cancelled")
 	}
 	previous := a.workloadTasks[taskID]
+	var batchSnapshot map[string]workload.Task
+	if task.Kind == workload.KindTinyByteLMGradient {
+		batchSnapshot = snapshotTrainingBatchTasks(a.workloadTasks,task.BatchID)
+	}
 	task.UpdatedAtUTC = a.now().UTC()
 	a.workloadTasks[taskID] = task
 	var trainingRunID string
@@ -759,13 +763,17 @@ func (a *Authority) CancelWorkloadTask(taskID string) error {
 	}
 	if task.Kind == workload.KindTinyByteLMGradient {
 		if err := a.commitTrainingBatchLocked(task.BatchID); err != nil {
-			a.workloadTasks[taskID] = previous
+			restoreTrainingBatchTasks(a.workloadTasks,task.BatchID,batchSnapshot)
 			if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
 			return fmt.Errorf("update training run after cancellation: %w", err)
 		}
 	}
 	if err := a.saveLocked(); err != nil {
-		a.workloadTasks[taskID] = previous
+		if task.Kind == workload.KindTinyByteLMGradient {
+			restoreTrainingBatchTasks(a.workloadTasks,task.BatchID,batchSnapshot)
+		} else {
+			a.workloadTasks[taskID] = previous
+		}
 		if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
 		return fmt.Errorf("persist workload cancellation: %w", err)
 	}
@@ -984,6 +992,10 @@ func (a *Authority) completeWorkloadTask(deviceID string, isController bool, tas
 		task.Error = ""
 	}
 	previous := a.workloadTasks[taskID]
+	var batchSnapshot map[string]workload.Task
+	if task.Kind == workload.KindTinyByteLMGradient {
+		batchSnapshot = snapshotTrainingBatchTasks(a.workloadTasks,task.BatchID)
+	}
 	a.workloadTasks[taskID] = task
 	var trainingRunID string
 	var previousTrainingRun TrainingRun
@@ -997,7 +1009,7 @@ func (a *Authority) completeWorkloadTask(deviceID string, isController bool, tas
 	var newCheckpointSHA string
 	if task.Kind == workload.KindTinyByteLMGradient {
 		if err := a.commitTrainingBatchLocked(task.BatchID); err != nil {
-			a.workloadTasks[taskID] = previous
+			restoreTrainingBatchTasks(a.workloadTasks,task.BatchID,batchSnapshot)
 			if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
 			return fmt.Errorf("commit distributed training step: %w", err)
 		}
@@ -1009,7 +1021,11 @@ func (a *Authority) completeWorkloadTask(deviceID string, isController bool, tas
 		a.lastSeen[deviceID] = a.now().UTC()
 	}
 	if err := a.saveLocked(); err != nil {
-		a.workloadTasks[taskID] = previous
+		if task.Kind == workload.KindTinyByteLMGradient {
+			restoreTrainingBatchTasks(a.workloadTasks,task.BatchID,batchSnapshot)
+		} else {
+			a.workloadTasks[taskID] = previous
+		}
 		if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
 		if newCheckpointSHA != "" && newCheckpointSHA != previousTrainingRun.CheckpointSHA256 {
 			deleteTrainingRunCheckpoint(newCheckpointSHA)
