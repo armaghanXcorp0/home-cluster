@@ -760,6 +760,9 @@ func (a *Authority) CompleteWorkloadTask(deviceID, taskID string, completion wor
 		if len(completion.Result) == 0 {
 			return errors.New("successful workload completion must include a result")
 		}
+		if err := workload.VerifyResult(task, completion.Result); err != nil {
+			return fmt.Errorf("controller rejected the workload output: %w", err)
+		}
 		task.Status = workload.StatusCompleted
 		task.Result = append(json.RawMessage(nil), completion.Result...)
 		task.Error = ""
