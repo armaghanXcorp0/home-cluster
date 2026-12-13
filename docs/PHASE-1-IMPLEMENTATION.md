@@ -29,10 +29,16 @@
 - [x] Approved members can report fresh resource snapshots over their TLS client-certificate connection.
 - [x] Controller validates member identity/report bounds, stores the latest snapshot and removes it on revocation.
 - [x] Dashboard shows per-member resource reports separately; it does not sum or pool compute.
+- [x] Joined member can leave through an mTLS-authenticated controller request that revokes membership before local credentials are removed.
+- [x] Explicit pinned-controller rejection retires the matching protected local membership, enabling fresh enrollment.
+- [x] Resource-sharing preference refreshes when the Resources screen refreshes.
+- [x] Shared desktop brand/status components and pure formatting helpers are extracted from the main screen.
+- [x] Pure formatting functions have Node-native unit tests.
+- [x] CI bootstraps npm, Go and Rust dependency lockfiles and uses npm ci after the npm lockfile exists.
 
 ## Automated verification
 
-Run [48107750484](https://github.com/armaghanXcorp0/home-cluster/actions/runs/48107750484) is the CI run for the resource-sharing revision. Its latest job results still need to be checked before marking this source verified. Later commits on this branch may have triggered a newer run; use the branch's latest run rather than relying only on this ID.
+The last completed CI verification of the previous foundation branch was run 48110287534 on 8 December 2026. All five Linux/Windows agent, frontend and installer jobs succeeded. The audit-fix branch needs its own successful workflow run before the new changes are called build-verified.
 
 The earlier installer baseline [48089197591](https://github.com/armaghanXcorp0/home-cluster/actions/runs/48089197591) passed Go tests, Windows ACL tests, frontend build, Linux DEB packaging and Windows MSI packaging. That build preceded resource telemetry and member sharing, so it does not verify the current source revision.
 
