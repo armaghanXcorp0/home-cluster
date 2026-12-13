@@ -136,9 +136,19 @@ func (a *Authority) loadState() error {
 			return fmt.Errorf("workload %q has an invalid payload: %w", id, err)
 		}
 		if task.Status == workload.StatusRunning || task.Status == workload.StatusCancelRequested {
-			if _, exists := a.members[task.AssignedDeviceID]; !exists || a.revoked[task.AssignedDeviceID] {
-				task.Status = workload.StatusQueued
+			workerMissing := task.AssignedController
+			if !task.AssignedController {
+				_, memberExists := a.members[task.AssignedDeviceID]
+				workerMissing = !memberExists || a.revoked[task.AssignedDeviceID]
+			}
+			if workerMissing {
+				if task.Status == workload.StatusCancelRequested {
+					task.Status = workload.StatusCancelled
+				} else {
+					task.Status = workload.StatusQueued
+				}
 				task.AssignedDeviceID = ""
+				task.AssignedController = false
 				task.LeaseExpiresAt = time.Time{}
 				task.UpdatedAtUTC = time.Now().UTC()
 			}
