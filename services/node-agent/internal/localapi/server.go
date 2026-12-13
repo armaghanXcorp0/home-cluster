@@ -3,7 +3,6 @@ package localapi
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/hex"
 	"errors"
@@ -460,24 +459,12 @@ func (s *Server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.Method {
 		case http.MethodPost:
-			r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
-			decoder := json.NewDecoder(r.Body)
-			decoder.DisallowUnknownFields()
-			var request struct { DataBase64 string `json:"data_base64"` }
-			if err := decoder.Decode(&request); err != nil {
-				http.Error(w, "invalid artifact chunk request", http.StatusBadRequest)
+			if r.ContentLength < 0 {
+				http.Error(w, "artifact chunk upload requires a Content-Length header", http.StatusLengthRequired)
 				return
 			}
-			if err := decoder.Decode(&struct{}{}); err != io.EOF {
-				http.Error(w, "artifact chunk request must contain one JSON object", http.StatusBadRequest)
-				return
-			}
-			data, err := base64.StdEncoding.DecodeString(request.DataBase64)
-			if err != nil || len(data) == 0 || int64(len(data)) > artifactstore.ChunkSize {
-				http.Error(w, "artifact chunk data is invalid or too large", http.StatusBadRequest)
-				return
-			}
-			if err := s.artifactStore.PutChunk("local", id, index, int64(len(data)), strings.NewReader(string(data))); err != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, artifactstore.ChunkSize+1)
+			if err := s.artifactStore.PutChunk("local", id, index, r.ContentLength, r.Body); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
