@@ -57,7 +57,7 @@ Passing these tests proves only the in-process reference math. It does not prove
 
 The trainingcore package also defines a bounded, versioned checkpoint envelope. EncodeCheckpoint and DecodeCheckpoint validate the model digest, dataset and tokenizer digests, runner version, committed step, rank count, data cursor and SGD settings. The payload has its own SHA-256 and unknown JSON fields are rejected.
 
-The codec produces bytes that can be stored as a checkpoint artifact using the existing artifact store. It does not yet write checkpoints automatically at every committed step, restore an interrupted coordinator, or replay/validate worker state; those are still required for crash recovery.
+SaveCheckpointArtifact and LoadCheckpointArtifact connect the codec to the existing verified artifact store. They save a private or cluster-visible checkpoint artifact and re-verify chunk hashes, whole-file digest and checkpoint envelope on read-back. Automatic committed-step writes, interrupted coordinator restoration and worker-state replay remain future work.
 
 ## Gradient wire format
 
