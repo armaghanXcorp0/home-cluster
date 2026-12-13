@@ -6,15 +6,15 @@ The long-term goal is to coordinate CPU and GPU work across Linux and Windows co
 
 ## Current state
 
-The agent reports local CPU, memory, system-volume and GPU model/vendor/PCI identity inventory and can optionally send member snapshots to the controller. On Linux it uses lspci with sysfs fallback; on Windows it uses WMI; NVIDIA driver/VRAM data is enriched from nvidia-smi when available. It does not start remote jobs, reserve CPU/RAM, transfer model shards, schedule workloads or coordinate distributed gradients. Resource snapshots are visibility data, not worker capacity reservations.
+The agent reports local CPU, memory, system-volume and GPU model/vendor/PCI identity inventory and can optionally send member snapshots to the controller. On Linux it uses lspci with sysfs fallback; on Windows it uses WMI; NVIDIA driver, VRAM capacity/use, utilization and temperature are enriched from nvidia-smi when available; unavailable values are omitted, not guessed. A first CPU-only execution prototype now provides opt-in policies for both the controller host and joined members, a persistent controller queue, mTLS worker claim/completion APIs, lease expiry/retry, cancellation requests, and an allow-listed deterministic matrix-multiply benchmark split into independently claimable row shards. The controller host can process local shards while multiple joined members process other shards at the same time. The controller independently recomputes each shard, checks contiguous row coverage and publishes the combined matrix digest only when all shards pass. The worker validates current local capacity before claiming a task, then starts the allow-listed task in a separate executable process. Linux uses a transient systemd scope with cgroup v2 CPUQuota and MemoryMax; Windows assigns the child process to a Job Object with a hard CPU rate, process-memory limit, one-process limit and kill-on-close. The task payload is sent only after the OS accepts the requested limits. If the backend is unavailable or rejects the resource properties, the task fails closed rather than running without limits. The limits apply to the worker process, not unrelated applications or the machine's remaining RAM. GPU execution, checkpoint transfer and distributed model training are not implemented.
 
 ## Target components
 
-1. Hardware inventory: CPU features/cores, RAM, disks, GPU vendor/device ID, optional VRAM/driver metadata and network link. Basic GPU model/vendor/device detection is implemented; driver/runtime readiness, full VRAM reporting, backend checks and workload compatibility remain future work. Use explicit states: detected, driver-ready, backend-ready, workload-compatible, running and output-verified.
-2. Contribution policy: per-node CPU budget, RAM safety reserve, GPU permission/VRAM budget, active hours, thermal/battery limits, pause and withdraw. Enforce Linux limits using tested cgroups v2 and Windows limits using tested Job Objects. Never describe an advisory setting as enforced.
-3. Authenticated worker protocol: versioned typed job envelopes, mTLS identity, worker capabilities, bounded inputs, deadlines, progress and cancellation. Use an allow-list of built-in tasks; no arbitrary shell, PowerShell, Python or executable upload.
-4. Controller scheduler: queue, admission control, placement by capability and budget, progress, cancellation, retries and audit history. Keep per-node memory separate; use idempotency keys for safe recovery.
-5. Data/checkpoint transport: content-addressed chunks, checksums, quotas, resumable transfer and explicit storage permissions. Separate control traffic from bulk model data.
+1. Hardware inventory: CPU features/cores, RAM, disks, GPU vendor/device ID, optional VRAM/driver metadata and network link. Basic GPU model/vendor/device detection and optional NVIDIA driver telemetry (VRAM use, utilization and temperature) are implemented; AMD telemetry, driver/runtime readiness, backend checks and workload compatibility remain future work. Use explicit states: detected, driver-ready, backend-ready, workload-compatible, running and output-verified. Current implementation detects adapter identity and optional NVIDIA telemetry; no GPU workload state or execution backend is available.
+2. Contribution policy: per-node CPU budget, RAM safety reserve, GPU permission/VRAM budget, active hours, thermal/battery limits, pause and withdraw. Enforcement is implemented for isolated task processes using Linux systemd/cgroup v2 scopes and Windows Job Objects; physical qualification, cancellation and memory-pressure tests are still required. Never describe unavailable OS enforcement as active.
+3. Authenticated worker protocol: versioned typed job envelopes, mTLS identity, worker capabilities, bounded inputs, deadlines, progress and cancellation. A first mTLS claim/completion protocol and allow-listed CPU matrix task are implemented. Heartbeats/leases recover abandoned work; running cancellation is observed when that bounded task completes. There is no arbitrary shell, PowerShell, Python or executable upload.
+4. Controller scheduler: a persistent bounded FIFO queue, basic worker-pull admission by declared CPU/RAM capacity, task cancellation requests, lease recovery, retry attempts and bounded task history are implemented for the CPU prototype. Advanced placement by benchmark/accelerator capability, progress streaming, idempotent client retries and formal audit history remain open. Keep per-node memory separate.
+5. Data/checkpoint transport: not implemented. Add content-addressed chunks, checksums, quotas, resumable transfer and explicit storage permissions before moving model weights/checkpoints. Separate control traffic from bulk model data.
 6. Distributed training adapters: begin with CPU preprocessing and deterministic validation tasks. Later add a named framework/backend with explicit data, tensor or pipeline parallelism, collective communication and verified checkpoints. A remote GPU is not automatically a local CUDA/HIP device.
 
 ## Hardware and network feasibility
@@ -28,10 +28,10 @@ A wired 1 Gbps LAN is a sensible baseline for experiments exchanging tensors fre
 | Milestone | Deliverable | Exit evidence |
 |---|---|---|
 | C0 | CPU/GPU capability inventory | Pop!_OS and Windows values match OS/vendor tools |
-| C1 | Per-node contribution limits | CPU and memory limits measured as enforced on each OS |
-| C2 | Authenticated worker and typed task API | Built-in remote task runs over mTLS; no shell route |
-| C3 | Queue and scheduler | Placement, cancellation, stale-worker handling and verified outputs |
-| C4 | Model/checkpoint transport | Interrupted transfers resume and checksums match |
+| C1 | Per-node contribution policy | Isolated worker process gets OS CPU quota and memory ceiling through systemd/cgroup v2 on Linux or Job Objects on Windows; verify runtime availability and physical limits on target devices |
+| C2 | Authenticated worker and typed task API | Built-in matrix task runs over mTLS; controller independently verifies deterministic output; no shell route |
+| C3 | Queue and basic scheduler | Persistent FIFO worker-pull queue, cancellation request, lease recovery/retry and verified outputs; smarter placement/progress remain |
+| C4 | Model/checkpoint transport | Not started; content-addressed resumable chunks and checksums still required |
 | C5 | Distributed training adapter | Named small model completes on heterogeneous nodes with checkpoints and numerical validation |
 | C6 | Performance qualification | Single-node vs multi-node timing, network, memory and recovery benchmarks |
 
@@ -42,6 +42,12 @@ A wired 1 Gbps LAN is a sensible baseline for experiments exchanging tensors fre
 - Automatically spreading arbitrary applications across PCs.
 - GPU pooling without a compatible distributed framework/backend.
 - Claiming LLM training works before a real multi-node training and recovery run passes.
+
+## Current prototype scope
+
+The desktop **Workloads** screen can queue a CPU matrix-multiply task (size 8–128, fixed seed). A joined computer must opt in from **Resources → Compute contribution**, choose CPU worker count and memory budget, then save. The agent polls the controller in the background and only runs this built-in task. The controller recomputes the expected digest before recording a completed result. This validates secure job dispatch and CPU execution across machines; it is not a distributed matrix algorithm, GPU compute, or LLM training.
+
+The policy's memory value is both a bounded task-admission estimate and an OS process-memory ceiling for the isolated worker. The OS limit applies only to the worker process, not the desktop app or other applications. If the platform backend cannot apply CPU and memory limits, the worker does not run. Complete physical cancellation, OOM, cleanup and resource-measurement tests on the target Linux and Windows devices before production.
 
 ## First implementation slice
 

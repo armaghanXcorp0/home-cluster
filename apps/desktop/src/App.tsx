@@ -4,8 +4,8 @@ import { BrandMark, StatusDot } from "./shared";
 import { formatBytes, formatPercent } from "./lib/format.js";
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
 
-type Screen = "overview" | "create" | "join" | "devices" | "resources";
-type GPUDevice = { name: string; vendor: string; device_id?: string; bus_id?: string; driver?: string; driver_version?: string; vram_total_bytes?: number; detection_source: string };
+type Screen = "overview" | "create" | "join" | "devices" | "resources" | "workloads";
+type GPUDevice = { name: string; vendor: string; device_id?: string; bus_id?: string; driver?: string; driver_version?: string; vram_total_bytes?: number; vram_used_bytes?: number; utilization_percent?: number; temperature_celsius?: number; detection_source: string };
 type ResourceSnapshot = {
   collected_at_utc: string;
   cpu: { utilization_percent: number; logical_processors: number };
@@ -26,6 +26,45 @@ type ClusterMetadata = { id: string; name: string; controller_id: string; create
 type ClusterState = { configured: boolean; cluster: ClusterMetadata | null };
 type NearbyCandidate = { instance: string; host_name: string; port: number; cluster_id?: string; addresses: string[] };
 type ControllerConnection = { status: string; cluster_id: string; endpoint: string; checked_at_utc: string };
+type ComputePolicy = { enabled: boolean; cpu_workers: number; memory_limit_bytes: number; updated_at_utc?: string };
+type ComputePolicyResponse = {
+  is_member: boolean;
+  is_controller: boolean;
+  policy: ComputePolicy;
+  logical_processors: number;
+  available_memory_bytes: number;
+  minimum_memory_bytes: number;
+  memory_limit_is_advisory: boolean;
+  hard_resource_limits_available: boolean;
+  resource_limit_backend: string;
+  resource_limit_note: string;
+};
+type WorkloadTask = {
+  id: string;
+  kind: string;
+  batch_id?: string;
+  payload: { size: number; seed: number; row_start?: number; row_end?: number };
+  status: "queued" | "running" | "completed" | "failed" | "cancelled" | "cancel_requested";
+  created_at_utc: string;
+  updated_at_utc: string;
+  assigned_device_id?: string;
+  assigned_controller?: boolean;
+  attempts: number;
+  result?: { size: number; row_start: number; row_end: number; sha256: string; operations: number; verified: boolean };
+  error?: string;
+};
+type MatrixBatchSummary = {
+  batch_id: string;
+  size: number;
+  seed: number;
+  total_shards: number;
+  completed_shards: number;
+  status: string;
+  aggregate_sha256?: string;
+  operations: number;
+  created_at_utc: string;
+  updated_at_utc: string;
+};
 
 function App() {
   const [screen, setScreen] = useState<Screen>("overview");
@@ -69,6 +108,47 @@ function App() {
   const [resourceSharingLoading, setResourceSharingLoading] = useState(false);
   const [resourceSharingError, setResourceSharingError] = useState("");
   const [leavingCluster, setLeavingCluster] = useState(false);
+  const [computePolicy, setComputePolicy] = useState<ComputePolicy | null>(null);
+  const [computeCapacity, setComputeCapacity] = useState<ComputePolicyResponse | null>(null);
+  const [computeCpuWorkers, setComputeCpuWorkers] = useState(1);
+  const [computeMemoryMB, setComputeMemoryMB] = useState(256);
+  const [computeSaving, setComputeSaving] = useState(false);
+  const [computeError, setComputeError] = useState("");
+  const [workloadTasks, setWorkloadTasks] = useState<WorkloadTask[]>([]);
+  const [workloadBatches, setWorkloadBatches] = useState<MatrixBatchSummary[]>([]);
+  const [workloadLoading, setWorkloadLoading] = useState(false);
+  const [workloadBusy, setWorkloadBusy] = useState(false);
+  const [workloadError, setWorkloadError] = useState("");
+  const [matrixSize, setMatrixSize] = useState(32);
+  const [matrixSeed, setMatrixSeed] = useState(42);
+
+  const refreshComputePolicy = useCallback(async () => {
+    try {
+      const response = await invoke<ComputePolicyResponse>("get_compute_policy");
+      setComputeCapacity(response);
+      setComputePolicy(response.policy);
+      setComputeCpuWorkers(Math.max(1, response.policy.cpu_workers || 1));
+      setComputeMemoryMB(Math.max(64, Math.round((response.policy.memory_limit_bytes || (256 * 1024 * 1024)) / 1048576)));
+      setComputeError("");
+    } catch (error) {
+      setComputeError(typeof error === "string" ? error : "Could not read this computer's compute contribution settings.");
+    }
+  }, []);
+
+  const refreshWorkloads = async () => {
+    if (agentState !== "connected" || !clusterState?.configured) return;
+    setWorkloadLoading(true);
+    try {
+      const response = await invoke<{ tasks: WorkloadTask[]; batches: MatrixBatchSummary[] }>("list_workload_tasks");
+      setWorkloadTasks(response.tasks ?? []);
+      setWorkloadBatches(response.batches ?? []);
+      setWorkloadError("");
+    } catch (error) {
+      setWorkloadError(typeof error === "string" ? error : "Could not load the cluster workload queue.");
+    } finally {
+      setWorkloadLoading(false);
+    }
+  };
 
   const refreshResources = useCallback(async () => {
     if (agentState !== "connected") {
@@ -109,6 +189,13 @@ function App() {
     const timer = window.setInterval(() => void refreshResources(), 5000);
     return () => window.clearInterval(timer);
   }, [screen, refreshResources]);
+
+  useEffect(() => {
+    if (screen !== "workloads") return;
+    void refreshWorkloads();
+    const timer = window.setInterval(() => void refreshWorkloads(), 3000);
+    return () => window.clearInterval(timer);
+  }, [screen, agentState, clusterState?.configured]);
 
   const checkAgent = async () => {
     setAgentState("checking");
@@ -338,6 +425,52 @@ function App() {
     }
   };
 
+
+  const saveComputePolicy = async () => {
+    if (!computePolicy || !computeCapacity) return;
+    setComputeSaving(true);
+    setComputeError("");
+    try {
+      const memoryLimitBytes = Math.round(computeMemoryMB * 1048576);
+      await invoke("set_compute_policy", {
+        enabled: computePolicy.enabled,
+        cpuWorkers: computeCpuWorkers,
+        memoryLimitBytes
+      });
+      await refreshComputePolicy();
+    } catch (error) {
+      setComputeError(typeof error === "string" ? error : "Could not save compute contribution settings.");
+    } finally {
+      setComputeSaving(false);
+    }
+  };
+
+  const createMatrixWorkload = async () => {
+    setWorkloadBusy(true);
+    setWorkloadError("");
+    try {
+      await invoke("create_matrix_workload", { size: matrixSize, seed: matrixSeed });
+      await refreshWorkloads();
+    } catch (error) {
+      setWorkloadError(typeof error === "string" ? error : "Could not add the matrix benchmark to the queue.");
+    } finally {
+      setWorkloadBusy(false);
+    }
+  };
+
+  const cancelWorkload = async (taskId: string) => {
+    setWorkloadBusy(true);
+    setWorkloadError("");
+    try {
+      await invoke("cancel_workload_task", { taskId });
+      await refreshWorkloads();
+    } catch (error) {
+      setWorkloadError(typeof error === "string" ? error : "Could not cancel this workload.");
+    } finally {
+      setWorkloadBusy(false);
+    }
+  };
+
   const leaveCluster = async () => {
     if (!window.confirm("Leave this cluster? The cluster owner will revoke this computer, and its saved membership credentials will be removed from this device.")) return;
     setLeavingCluster(true);
@@ -359,7 +492,12 @@ function App() {
   const goHome = () => setScreen("overview");
   const openResources = () => {
     setResourceError("");
+    void refreshComputePolicy();
     setScreen("resources");
+  };
+  const openWorkloads = () => {
+    setWorkloadError("");
+    setScreen("workloads");
   };
 
   return (
@@ -392,10 +530,9 @@ function App() {
             <span>Storage</span>
             <span className="nav-soon">SOON</span>
           </button>
-          <button className="nav-item" disabled title="Workloads are not implemented yet">
+          <button className={screen === "workloads" ? "nav-item nav-item--active" : "nav-item"} disabled={!clusterState?.configured || agentState !== "connected"} onClick={openWorkloads} title={!clusterState?.configured ? "Create a cluster first" : "Manage the cluster workload queue"}>
             <span className="nav-icon">◈</span>
             <span>Workloads</span>
-            <span className="nav-soon">SOON</span>
           </button>
         </nav>
 
@@ -419,7 +556,7 @@ function App() {
           <div className="breadcrumb">
             <span>HomeCluster</span>
             <span className="breadcrumb-separator">/</span>
-            <strong>{screen === "overview" ? "Overview" : screen === "create" ? "Create a cluster" : screen === "join" ? "Join a cluster" : screen === "resources" ? "Resources" : "My computers"}</strong>
+            <strong>{screen === "overview" ? "Overview" : screen === "create" ? "Create a cluster" : screen === "join" ? "Join a cluster" : screen === "resources" ? "Resources" : screen === "workloads" ? "Workloads" : "My computers"}</strong>
           </div>
           <div className="topbar-right">
             <span className="network-label"><span className="network-pulse" /> DESKTOP · LOCAL-FIRST</span>
@@ -603,6 +740,40 @@ function App() {
               </section>
             )}
             {resourceSharingError && !resourceSharingIsMember && <div className="pairing-error" role="alert">{resourceSharingError}</div>}
+
+            {computeCapacity && (computeCapacity.is_member || computeCapacity.is_controller) && computePolicy && (
+              <section className="panel compute-policy-panel">
+                <div className="panel-heading">
+                  <div><div className="eyebrow">COMPUTE CONTRIBUTION</div><h2>{computeCapacity.is_controller ? "Use the controller computer as a worker" : "Share this computer's processing power"}</h2></div>
+                  <span className={computePolicy.enabled ? "member-status member-status--active" : "member-status"}>{computePolicy.enabled ? "ENABLED" : "PAUSED"}</span>
+                </div>
+                <label className="resource-sharing-label" htmlFor="compute-sharing-enabled">
+                  <input
+                    id="compute-sharing-enabled"
+                    type="checkbox"
+                    checked={computePolicy.enabled}
+                    disabled={computeSaving}
+                    onChange={(event) => setComputePolicy({ ...computePolicy, enabled: event.target.checked })}
+                  />
+                  <span><strong>Allow HomeCluster to run approved compute tasks on this computer</strong><small>{computeCapacity.is_controller ? "This enables the controller host to process its own queued work. Off by default; a running shard may finish first when paused." : "Off by default. Turning it off stops new work; a running short shard may finish first. This does not enable file or desktop access."}</small></span>
+                </label>
+                <div className="compute-policy-fields">
+                  <label className="compute-policy-field" htmlFor="compute-cpu-workers">
+                    <span>CPU workers</span>
+                    <input id="compute-cpu-workers" className="workload-input" type="number" min={1} max={Math.max(1, computeCapacity.logical_processors)} value={computeCpuWorkers} onChange={(event) => setComputeCpuWorkers(Math.min(Math.max(1, computeCapacity.logical_processors), Math.max(1, Number(event.target.value) || 1)))} />
+                    <small>Up to {computeCapacity.logical_processors} logical processors on this computer.</small>
+                  </label>
+                  <label className="compute-policy-field" htmlFor="compute-memory-budget">
+                    <span>Memory budget (MB)</span>
+                    <input id="compute-memory-budget" className="workload-input" type="number" min={64} max={Math.max(64, Math.floor(computeCapacity.available_memory_bytes * 0.8 / 1048576))} step={64} value={computeMemoryMB} onChange={(event) => setComputeMemoryMB(Math.max(64, Number(event.target.value) || 64))} />
+                    <small>{formatBytes(computeCapacity.available_memory_bytes)} RAM currently available. Maximum setting is 80% of this reading.</small>
+                  </label>
+                </div>
+                <p className="resource-note">{computeCapacity.hard_resource_limits_available ? `Each workload runs in an OS-isolated process using ${computeCapacity.resource_limit_backend} for the selected CPU quota and memory ceiling. If the OS cannot apply either limit, that task will not run.` : `Hard CPU/RAM enforcement is unavailable, so this computer will not claim compute tasks. ${computeCapacity.resource_limit_note}`}</p>
+                {computeError && <div className="resource-inline-error" role="alert">{computeError}</div>}
+                <button className="button button--primary" disabled={computeSaving || computeCapacity.logical_processors < 1} onClick={() => void saveComputePolicy()}>{computeSaving ? "Saving settings…" : "Save compute settings"}</button>
+              </section>
+            )}
             {!resourceSnapshot ? (
               <section className="panel resource-empty">
                 <strong>{resourceLoading ? "Reading real hardware measurements…" : "Resource information is not available yet"}</strong>
@@ -644,14 +815,17 @@ function App() {
                             <span>{gpu.vendor}{gpu.device_id ? ` · ${gpu.device_id}` : ""}{gpu.driver ? ` · ${gpu.driver}` : ""}</span>
                           </div>
                           <div className="resource-list-value">
-                            <strong>{gpu.vram_total_bytes ? formatBytes(gpu.vram_total_bytes) : "VRAM unavailable"}</strong>
+                            <strong>{gpu.vram_total_bytes ? (gpu.vram_used_bytes != null ? `${formatBytes(gpu.vram_used_bytes)} / ${formatBytes(gpu.vram_total_bytes)} VRAM used` : `${formatBytes(gpu.vram_total_bytes)} VRAM`) : "VRAM unavailable"}</strong>
                             <span>{gpu.driver_version ? `Driver ${gpu.driver_version}` : "Driver version unavailable"}</span>
+                            {(gpu.utilization_percent != null || gpu.temperature_celsius != null) && (
+                              <span>{gpu.utilization_percent != null ? `${formatPercent(gpu.utilization_percent)} GPU` : "GPU utilization unavailable"}{gpu.temperature_celsius != null ? ` · ${gpu.temperature_celsius}°C` : ""}</span>
+                            )}
                           </div>
                         </div>
                       ))}
                     </div>
                   )}
-                  <p className="resource-note">Hardware inventory only. Detected GPUs are not yet scheduled for workloads, and utilization/temperature are not measured.</p>
+                  <p className="resource-note">GPU work is not scheduled yet. NVIDIA utilization, temperature and VRAM use appear when a compatible nvidia-smi driver reports them; other adapters may show hardware details only.</p>
                 </section>
                 <div className="resource-detail-grid">
                   <section className="panel resource-detail-panel">
@@ -742,6 +916,101 @@ function App() {
           </div>
         )}
 
+
+        {screen === "workloads" && (
+          <div className="page-content flow-content workloads-content">
+            <button className="back-link" onClick={goHome}>← Back to overview</button>
+            <div className="flow-header">
+              <div className="eyebrow">DISTRIBUTED CPU WORKLOADS</div>
+              <h1>Cluster workloads.</h1>
+              <p>Queue a matrix benchmark. HomeCluster splits it into row ranges so multiple opted-in computers can calculate different parts at the same time over the encrypted cluster connection.</p>
+            </div>
+            <section className="panel workload-create-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">SAFE TEST WORKLOAD</div><h2>Run a matrix benchmark</h2></div>
+                <span className="step-count">Distributed CPU prototype</span>
+              </div>
+              <div className="workload-form-grid">
+                <label className="workload-form-field" htmlFor="matrix-size">
+                  <span>Matrix size</span>
+                  <input id="matrix-size" className="workload-input" type="number" min={8} max={128} step={8} value={matrixSize} onChange={(event) => setMatrixSize(Math.min(128, Math.max(8, Number(event.target.value) || 8)))} />
+                  <small>Between 8 and 128. Larger matrices take longer.</small>
+                </label>
+                <label className="workload-form-field" htmlFor="matrix-seed">
+                  <span>Deterministic seed</span>
+                  <input id="matrix-seed" className="workload-input" type="number" min={-1000000000} max={1000000000} value={matrixSeed} onChange={(event) => setMatrixSeed(Math.max(-1000000000, Math.min(1000000000, Number(event.target.value) || 0)))} />
+                  <small>Same size and seed produce the same verification hash.</small>
+                </label>
+              </div>
+              <div className="workload-action-row">
+                <button className="button button--primary" disabled={workloadBusy || matrixSize < 8 || matrixSize > 128} onClick={() => void createMatrixWorkload()}>{workloadBusy ? "Submitting…" : "Add workload to queue"}</button>
+                <button className="button button--secondary" disabled={workloadLoading || workloadBusy} onClick={() => void refreshWorkloads()}>{workloadLoading ? "Refreshing…" : "Refresh queue"}</button>
+              </div>
+              <p className="resource-note">This test uses CPU only. Every row range is an independent task; the controller combines the verified pieces when all ranges finish. It does not train a language model and does not use detected GPUs.</p>
+            </section>
+            {workloadError && <div className="pairing-error" role="alert">{workloadError}</div>}
+            <section className="panel workload-queue-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">DISTRIBUTED MATRIX BATCHES</div><h2>Combined results</h2></div>
+                <span className="step-count">{workloadBatches.length} batches</span>
+              </div>
+              {workloadBatches.length === 0 ? (
+                <p className="member-empty">The combined output will appear here after every row shard has been completed and independently verified.</p>
+              ) : (
+                <div className="workload-task-list">
+                  {workloadBatches.map((batch) => (
+                    <article className="workload-task-row" key={batch.batch_id}>
+                      <div className="workload-task-heading">
+                        <div><strong>{batch.size} × {batch.size} matrix · Seed {batch.seed}</strong><span>{batch.completed_shards} of {batch.total_shards} row shards verified</span></div>
+                        <span className={batch.status === "completed" ? "member-status member-status--active" : batch.status === "running" ? "member-status member-status--active" : "member-status"}>{batch.status.toUpperCase()}</span>
+                      </div>
+                      {batch.status === "completed" && batch.aggregate_sha256 && (
+                        <div className="workload-result">
+                          <strong>Combined matrix output verified</strong>
+                          <code>{batch.aggregate_sha256}</code>
+                          <span>{batch.operations.toLocaleString()} operations · {batch.total_shards} worker tasks</span>
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+            <section className="panel workload-queue-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">PERSISTENT CONTROLLER QUEUE</div><h2>Row-shard tasks</h2></div>
+                <span className="step-count">{workloadTasks.length} tasks</span>
+              </div>
+              {workloadTasks.length === 0 ? (
+                <p className="member-empty">{workloadLoading ? "Loading workload queue…" : "No workloads have been queued yet. Add a matrix benchmark to test a joined worker."}</p>
+              ) : (
+                <div className="workload-task-list">
+                  {workloadTasks.map((task) => (
+                    <article className="workload-task-row" key={task.id}>
+                      <div className="workload-task-heading">
+                        <div><strong>{task.kind === "matrix-multiply" ? "Matrix row shard" : task.kind}</strong><span>{task.payload?.size ?? "?"} × {task.payload?.size ?? "?"} · Rows {task.payload?.row_start ?? 0}–{(task.payload?.row_end ?? task.payload?.size ?? 1) - 1} · Attempt {task.attempts}</span></div>
+                        <span className={task.status === "completed" ? "member-status member-status--active" : task.status === "running" ? "member-status member-status--active" : "member-status"}>{task.status.replaceAll("_", " ").toUpperCase()}</span>
+                      </div>
+                      <div className="workload-task-meta">
+                        <span>Created {new Date(task.created_at_utc).toLocaleString()}</span>
+                        {task.assigned_controller && <span>Worker: this controller computer</span>}
+                        {task.assigned_device_id && !task.assigned_controller && <span>Worker {task.assigned_device_id.slice(0, 10)}…</span>}
+                      </div>
+                      {task.result && <div className="workload-result"><strong>{task.result.verified ? "Output verified" : "Output returned"}</strong><code>{task.result.sha256}</code><span>{task.result.operations.toLocaleString()} operations</span></div>}
+                      {task.error && <p className="resource-inline-error">{task.error}</p>}
+                      {(task.status === "queued" || task.status === "running" || task.status === "cancel_requested") && (
+                        <div className="workload-task-actions">
+                          <button className="button button--secondary device-action-button" disabled={workloadBusy} onClick={() => void cancelWorkload(task.id)}>{task.status === "queued" ? "Cancel task" : "Request cancellation"}</button>
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+            <p className="resource-note">Each matrix is split into independent row ranges. Multiple opted-in computers can claim different ranges at the same time; the controller verifies every shard and combines the final matrix digest in row order. OS-level hard resource enforcement, GPU scheduling, model checkpoints and distributed LLM training are not part of this prototype.</p>
+          </div>
+        )}
         {screen === "create" && (
           <div className="page-content flow-content">
             <button className="back-link" onClick={goHome}>← Back to overview</button>

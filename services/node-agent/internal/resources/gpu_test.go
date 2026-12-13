@@ -24,9 +24,28 @@ func TestParseWindowsGPUOutputExtractsPCIIdentity(t *testing.T) {
 }
 
 func TestParseNvidiaSMIOutputIncludesReliableVRAMAndDriver(t *testing.T) {
-	got := parseNvidiaSMIOutput("GeForce GTX 1080, 00000000:01:00.0, 8192, 555.42.02\n")
+	got := parseNvidiaSMIOutput("GeForce GTX 1080, 00000000:01:00.0, 8192, 2048, 555.42.02, 73, 62\n")
 	if len(got) != 1 { t.Fatalf("detected %d NVIDIA adapters, want 1", len(got)) }
-	if got[0].Vendor != "NVIDIA" || got[0].VRAMTotalBytes != 8*1024*1024*1024 || got[0].DriverVersion != "555.42.02" { t.Fatalf("unexpected NVIDIA adapter: %+v", got[0]) }
+	device := got[0]
+	if device.Vendor != "NVIDIA" || device.VRAMTotalBytes != 8*1024*1024*1024 || device.DriverVersion != "555.42.02" { t.Fatalf("unexpected NVIDIA adapter: %+v", device) }
+	if device.VRAMUsedBytes == nil || *device.VRAMUsedBytes != 2*1024*1024*1024 { t.Fatalf("VRAM used was not parsed: %+v", device) }
+	if device.UtilizationPercent == nil || *device.UtilizationPercent != 73 { t.Fatalf("GPU utilization was not parsed: %+v", device) }
+	if device.TemperatureCelsius == nil || *device.TemperatureCelsius != 62 { t.Fatalf("GPU temperature was not parsed: %+v", device) }
+}
+
+func TestParseGPUPercentAndTemperatureRejectNonFiniteValues(t *testing.T) {
+	for _, raw := range []string{"NaN", "+Inf", "-Inf"} {
+		if _, ok := parseGPUPercent(raw); ok { t.Fatalf("GPU percentage %q must be rejected", raw) }
+		if _, ok := parseGPUTemperature(raw); ok { t.Fatalf("GPU temperature %q must be rejected", raw) }
+	}
+}
+
+func TestParseNvidiaSMIOutputOmitsUnavailableMetrics(t *testing.T) {
+	got := parseNvidiaSMIOutput("GeForce GTX 1080, 00000000:01:00.0, 8192, N/A, 555.42.02, N/A, N/A\n")
+	if len(got) != 1 { t.Fatalf("detected %d NVIDIA adapters, want 1", len(got)) }
+	if got[0].VRAMTotalBytes == 0 || got[0].VRAMUsedBytes != nil || got[0].UtilizationPercent != nil || got[0].TemperatureCelsius != nil {
+		t.Fatalf("unknown metrics should be omitted, got %+v", got[0])
+	}
 }
 
 func TestMergeNvidiaInventoryPrefersNvidiaSMIEnrichment(t *testing.T) {
@@ -35,6 +54,16 @@ func TestMergeNvidiaInventoryPrefersNvidiaSMIEnrichment(t *testing.T) {
 	got := mergeNvidiaInventory(base, nvidia)
 	if len(got) != 2 { t.Fatalf("merged %d adapters, want 2: %+v", len(got), got) }
 	for _, device := range got { if device.Vendor == "NVIDIA" && device.Name != "GeForce RTX" { t.Fatalf("base NVIDIA result was not replaced: %+v", device) } }
+}
+
+func TestValidateSnapshotRejectsInvalidGPUMetrics(t *testing.T) {
+	base := Snapshot{CollectedAtUTC:time.Now().UTC(), CPU:CPUStats{UtilizationPercent:12, LogicalProcessors:4}, Memory:MemoryStats{TotalBytes:100, AvailableBytes:40, UsedBytes:60, UsedPercent:60}}
+	badUtil := 101.0
+	base.GPUs = []GPUDevice{{Name:"GPU", Vendor:"NVIDIA", VRAMTotalBytes:1024, UtilizationPercent:&badUtil, DetectionSource:"nvidia-smi"}}
+	if err := ValidateSnapshotValues(base); err == nil { t.Fatal("GPU utilization above 100 percent must be rejected") }
+	badTemp := 151.0
+	base.GPUs = []GPUDevice{{Name:"GPU", Vendor:"NVIDIA", VRAMTotalBytes:1024, TemperatureCelsius:&badTemp, DetectionSource:"nvidia-smi"}}
+	if err := ValidateSnapshotValues(base); err == nil { t.Fatal("unreasonable GPU temperature must be rejected") }
 }
 
 func TestValidateSnapshotGPUFields(t *testing.T) {

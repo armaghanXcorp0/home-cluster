@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/discovery"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
 
 const DefaultPort = 38292
@@ -44,6 +46,9 @@ func NewServer(hostname string, port int, authority AuthorityProvider) (*Server,
 	mux.HandleFunc("/v1/peer/health", s.handlePeerHealth)
 	mux.HandleFunc("/v1/controller/health", s.handleControllerHealth)
 	mux.HandleFunc("/v1/controller/resources", s.handleControllerResources)
+	mux.HandleFunc("/v1/controller/compute/policy", s.handleControllerComputePolicy)
+	mux.HandleFunc("/v1/controller/tasks/claim", s.handleControllerTaskClaim)
+	mux.HandleFunc("/v1/controller/tasks/", s.handleControllerTaskComplete)
 	mux.HandleFunc("/v1/member/leave", s.handleMemberLeave)
 	s.http = &http.Server{
 		Handler: mux,
@@ -265,6 +270,138 @@ func (s *Server) handleControllerResources(w http.ResponseWriter, r *http.Reques
 	}
 	if err := authority.SaveResourceSnapshot(deviceID, snapshot); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+
+
+func (s *Server) handleControllerComputePolicy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		w.Header().Set("Allow", http.MethodPut)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		http.Error(w, "approved device certificate required", http.StatusUnauthorized)
+		return
+	}
+	authority, err := s.authority()
+	if err != nil {
+		http.Error(w, "cluster is not initialized on this computer", http.StatusServiceUnavailable)
+		return
+	}
+	deviceID, err := authority.VerifyMemberCertificate(r.TLS.PeerCertificates[0].Raw, time.Now())
+	if err != nil || !authority.MarkSeen(deviceID) {
+		http.Error(w, "device membership is not active", http.StatusForbidden)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var policy workload.Policy
+	if err := decoder.Decode(&policy); err != nil {
+		http.Error(w, "invalid member compute policy", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "compute policy must contain one JSON object", http.StatusBadRequest)
+		return
+	}
+	if err := authority.SetMemberComputePolicy(deviceID, policy); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleControllerTaskClaim(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		http.Error(w, "approved device certificate required", http.StatusUnauthorized)
+		return
+	}
+	authority, err := s.authority()
+	if err != nil {
+		http.Error(w, "cluster is not initialized on this computer", http.StatusServiceUnavailable)
+		return
+	}
+	deviceID, err := authority.VerifyMemberCertificate(r.TLS.PeerCertificates[0].Raw, time.Now())
+	if err != nil || !authority.MarkSeen(deviceID) {
+		http.Error(w, "device membership is not active", http.StatusForbidden)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var capacity workload.ClaimRequest
+	if err := decoder.Decode(&capacity); err != nil {
+		http.Error(w, "invalid worker capacity", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "worker capacity must contain one JSON object", http.StatusBadRequest)
+		return
+	}
+	task, err := authority.ClaimWorkloadTask(deviceID, capacity)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"task": task})
+}
+
+func (s *Server) handleControllerTaskComplete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		http.Error(w, "approved device certificate required", http.StatusUnauthorized)
+		return
+	}
+	authority, err := s.authority()
+	if err != nil {
+		http.Error(w, "cluster is not initialized on this computer", http.StatusServiceUnavailable)
+		return
+	}
+	deviceID, err := authority.VerifyMemberCertificate(r.TLS.PeerCertificates[0].Raw, time.Now())
+	if err != nil || !authority.MarkSeen(deviceID) {
+		http.Error(w, "device membership is not active", http.StatusForbidden)
+		return
+	}
+
+	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/controller/tasks/"), "/"), "/")
+	if len(parts) != 2 || parts[1] != "complete" {
+		http.NotFound(w, r)
+		return
+	}
+	if decoded, decodeErr := hex.DecodeString(parts[0]); decodeErr != nil || len(decoded) != 16 {
+		http.NotFound(w, r)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, workload.MaxResultBytes+(2<<10))
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var completion workload.Completion
+	if err := decoder.Decode(&completion); err != nil {
+		http.Error(w, "invalid workload completion", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "workload completion must contain one JSON object", http.StatusBadRequest)
+		return
+	}
+	if err := authority.CompleteWorkloadTask(deviceID, parts[0], completion); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

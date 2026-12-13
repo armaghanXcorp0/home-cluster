@@ -12,6 +12,7 @@ import (
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
 
 func NewAuthorityFromPrivateKey(clusterID string, privateKey ed25519.PrivateKey) (*Authority, error) {
@@ -106,6 +107,53 @@ func (a *Authority) loadState() error {
 			return fmt.Errorf("member %q has invalid stored resource data: %w", id, err)
 		}
 		a.resourceSnapshots[id] = snapshot
+	}
+	for id, policy := range state.ComputePolicies {
+		if _, exists := a.members[id]; !exists || a.revoked[id] { continue }
+		if policy.CPUWorkers < 1 || policy.CPUWorkers > 64 || policy.MemoryLimitBytes < workload.MinimumMemory {
+			return fmt.Errorf("member %q has an invalid persisted compute policy", id)
+		}
+		a.computePolicies[id] = policy
+	}
+	if state.ControllerComputePolicy != nil {
+		policy := *state.ControllerComputePolicy
+		if policy.CPUWorkers < 1 || policy.CPUWorkers > 64 || policy.MemoryLimitBytes < workload.MinimumMemory {
+			return errors.New("controller has an invalid persisted compute policy")
+		}
+		a.controllerComputePolicy = policy
+		a.controllerComputePolicySet = true
+	}
+	for id, task := range state.WorkloadTasks {
+		if id == "" || task.ID != id {
+			return fmt.Errorf("workload record %q has a mismatched ID", id)
+		}
+		if task.Status != workload.StatusQueued && task.Status != workload.StatusRunning &&
+			task.Status != workload.StatusCompleted && task.Status != workload.StatusFailed &&
+			task.Status != workload.StatusCancelled && task.Status != workload.StatusCancelRequested {
+			return fmt.Errorf("workload %q has an invalid status", id)
+		}
+		if err := workload.ValidatePayload(task.Kind, task.Payload); err != nil {
+			return fmt.Errorf("workload %q has an invalid payload: %w", id, err)
+		}
+		if task.Status == workload.StatusRunning || task.Status == workload.StatusCancelRequested {
+			workerMissing := task.AssignedController
+			if !task.AssignedController {
+				_, memberExists := a.members[task.AssignedDeviceID]
+				workerMissing = !memberExists || a.revoked[task.AssignedDeviceID]
+			}
+			if workerMissing {
+				if task.Status == workload.StatusCancelRequested {
+					task.Status = workload.StatusCancelled
+				} else {
+					task.Status = workload.StatusQueued
+				}
+				task.AssignedDeviceID = ""
+				task.AssignedController = false
+				task.LeaseExpiresAt = time.Time{}
+				task.UpdatedAtUTC = time.Now().UTC()
+			}
+		}
+		a.workloadTasks[id] = task
 	}
 	return nil
 }

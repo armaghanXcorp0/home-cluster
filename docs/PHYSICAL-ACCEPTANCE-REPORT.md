@@ -28,12 +28,25 @@ Complete this report on real Pop!_OS laptops and the Windows computer. CI succes
 | Sign-in startup ON/OFF | Both settings work | | |
 | DHCP address change | Member rediscovers controller | | |
 | Firewall/client isolation | UI explains connection failure | | |
-| Resource readings | CPU/RAM/disk match OS tools | | |
+| Resource readings | CPU/RAM/disk match OS tools | |
+| NVIDIA GPU telemetry (when supported) | VRAM used/total, utilization and temperature match nvidia-smi; unavailable values remain unavailable | |
+| Unsupported GPU telemetry | No fabricated utilization, temperature or VRAM values are shown | | |
 | Resource opt-in/out | No reports while disabled | | |
 | Owner revokes member | Next operation rejects member; stale local state retires | | |
 | Member voluntarily leaves | Controller revokes first, then local credentials are removed | | |
 | Rejoin after revocation | Fresh invitation creates new membership | | |
-| Windows ACL validation | End-user install accepts only approved principals | | |
+| Windows ACL validation | End-user install accepts only approved principals | |
+| Compute policy opt-in | Controller host and joined worker do not claim jobs until their respective explicit opt-in | |
+| CPU worker setting | OS CPUQuota (Linux) / Job Object hard cap (Windows) matches the selected worker budget | |
+| Worker isolation | Task process runs separately from the desktop/node-agent process | |
+| OS limit failure | A task is not executed when the OS refuses CPU or memory enforcement | |
+| Memory task admission | Jobs with estimated memory above policy are skipped/rejected | |
+| Worker memory ceiling | Task process stays within the selected cgroup/Job Object memory limit or is terminated by the OS | |
+| Workload mTLS claim | Only approved member certificate can claim a task; controller host claims only through its local agent authority | |
+| Workload result verification | Controller recomputes deterministic matrix digest and rejects mismatches | |
+| Lease recovery | Kill worker during a job; controller requeues after lease expiry | |
+| Workload cancellation | Queued task cancels immediately; running task reaches cancelled state on completion | |
+| Worker revocation | Assigned tasks are requeued or cancelled when member is revoked | | |
 | Uninstall | User data is preserved | | |
 
 ## Evidence

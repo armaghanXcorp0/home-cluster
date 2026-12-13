@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,8 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairtransport"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/storage"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workerprocess"
 )
 
 const (
@@ -75,6 +78,9 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/inventory", server.handleInventory)
 	mux.HandleFunc("/v1/resources", server.handleResources)
 	mux.HandleFunc("/v1/resources/sharing", server.handleResourceSharing)
+	mux.HandleFunc("/v1/compute/policy", server.handleComputePolicy)
+	mux.HandleFunc("/v1/tasks", server.handleTasks)
+	mux.HandleFunc("/v1/tasks/", server.handleTask)
 	mux.HandleFunc("/v1/storage/shares", server.handleStorageShares)
 	mux.HandleFunc("/v1/storage/shares/", server.handleStorageShare)
 	mux.HandleFunc("/v1/cluster", server.handleCluster)
@@ -355,6 +361,190 @@ func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, snapshot)
+}
+
+
+func (s *Server) handleComputePolicy(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		policy, isMember, err := pairtransport.ComputePolicyState()
+		if err != nil {
+			http.Error(w, "could not read compute-sharing policy", http.StatusInternalServerError)
+			return
+		}
+		isController := false
+		if !isMember {
+			if authority, authorityErr := s.PairingAuthority(); authorityErr == nil {
+				policy, _ = authority.ControllerComputePolicyState()
+				isController = true
+			}
+		}
+		snapshot, collectErr := s.resourceCollector(r.Context())
+		if collectErr != nil {
+			http.Error(w, "could not inspect local compute capacity", http.StatusServiceUnavailable)
+			return
+		}
+		limitAvailability := workerprocess.Availability()
+		writeJSON(w, map[string]any{
+			"is_member": isMember,
+			"is_controller": isController,
+			"policy": policy,
+			"logical_processors": snapshot.CPU.LogicalProcessors,
+			"available_memory_bytes": snapshot.Memory.AvailableBytes,
+			"minimum_memory_bytes": workload.MinimumMemory,
+			"memory_limit_is_advisory": !limitAvailability.Available,
+			"hard_resource_limits_available": limitAvailability.Available,
+			"resource_limit_backend": limitAvailability.Backend,
+			"resource_limit_note": limitAvailability.Note,
+		})
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, 2<<10)
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		var request workload.Policy
+		if err := decoder.Decode(&request); err != nil {
+			http.Error(w, "invalid compute-sharing policy", http.StatusBadRequest)
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			http.Error(w, "compute policy must contain one JSON object", http.StatusBadRequest)
+			return
+		}
+		snapshot, err := s.resourceCollector(r.Context())
+		if err != nil {
+			http.Error(w, "could not inspect local compute capacity", http.StatusServiceUnavailable)
+			return
+		}
+		if err := workload.ValidatePolicy(request, snapshot.CPU.LogicalProcessors, snapshot.Memory.AvailableBytes); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_, isMember, err := pairtransport.ComputePolicyState()
+		if err != nil {
+			http.Error(w, "could not read current compute-sharing role", http.StatusInternalServerError)
+			return
+		}
+		isController := false
+		var saved workload.Policy
+		if isMember {
+			if err := pairtransport.SetComputePolicy(request); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			saved, _, err = pairtransport.ComputePolicyState()
+		} else {
+			authority, authorityErr := s.PairingAuthority()
+			if authorityErr != nil {
+				http.Error(w, "join a cluster or create one before enabling compute sharing", http.StatusConflict)
+				return
+			}
+			if err := authority.SetControllerComputePolicy(request); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			saved, _ = authority.ControllerComputePolicyState()
+			isController = true
+		}
+		if err != nil {
+			http.Error(w, "compute policy was saved but could not be reloaded", http.StatusInternalServerError)
+			return
+		}
+		limitAvailability := workerprocess.Availability()
+		writeJSON(w, map[string]any{
+			"is_member": isMember,
+			"is_controller": isController,
+			"policy": saved,
+			"memory_limit_is_advisory": !limitAvailability.Available,
+			"hard_resource_limits_available": limitAvailability.Available,
+			"resource_limit_backend": limitAvailability.Backend,
+			"resource_limit_note": limitAvailability.Note,
+		})
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
+	authority, err := s.PairingAuthority()
+	if err != nil {
+		http.Error(w, "create a cluster on this computer before managing workloads", http.StatusConflict)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, map[string]any{"tasks": authority.ListWorkloadTasks(), "batches": authority.ListWorkloadBatches()})
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, workload.MaxPayloadBytes+(4<<10))
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		var request struct {
+			Kind string `json:"kind"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if err := decoder.Decode(&request); err != nil {
+			http.Error(w, "invalid workload request", http.StatusBadRequest)
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			http.Error(w, "workload request must contain one JSON object", http.StatusBadRequest)
+			return
+		}
+		if request.Kind != workload.KindMatrixMultiply {
+			http.Error(w, "unsupported workload kind", http.StatusBadRequest)
+			return
+		}
+		if err := workload.ValidatePayload(request.Kind, request.Payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var matrix workload.MatrixMultiplyPayload
+		if err := json.Unmarshal(request.Payload, &matrix); err != nil || matrix.RowStart != 0 || matrix.RowEnd != 0 {
+			http.Error(w, "matrix batch requests must describe the complete matrix, not an individual row shard", http.StatusBadRequest)
+			return
+		}
+		tasks, err := authority.CreateMatrixBatch(matrix.Size, matrix.Seed)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		writeJSON(w, map[string]any{
+			"batch_id": tasks[0].BatchID,
+			"shard_count": len(tasks),
+			"tasks": tasks,
+		})
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/tasks/"), "/"), "/")
+	if len(parts) != 2 || parts[1] != "cancel" {
+		http.NotFound(w, r)
+		return
+	}
+	if decoded, err := hex.DecodeString(parts[0]); err != nil || len(decoded) != 16 {
+		http.NotFound(w, r)
+		return
+	}
+	authority, err := s.PairingAuthority()
+	if err != nil {
+		http.Error(w, "cluster workload queue is unavailable", http.StatusConflict)
+		return
+	}
+	if err := authority.CancelWorkloadTask(parts[0]); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) PairingAuthority() (*pairing.Authority, error) {

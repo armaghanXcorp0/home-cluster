@@ -13,11 +13,21 @@ func collectNvidiaGPUs(ctx context.Context) ([]GPUDevice, error) {
 	commandCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(commandCtx, "nvidia-smi",
-		"--query-gpu=name,pci.bus_id,memory.total,driver_version",
+		"--query-gpu=name,pci.bus_id,memory.total,memory.used,driver_version,utilization.gpu,temperature.gpu",
 		"--format=csv,noheader,nounits").Output()
 	if err != nil {
 		if ctx.Err() != nil { return nil, ctx.Err() }
-		return nil, nil // Optional tool; base OS inventory remains useful.
+		// Older drivers may not support every telemetry query field. Retry the
+		// basic identity query so a working adapter is not hidden by that gap.
+		fallbackCtx, fallbackCancel := context.WithTimeout(ctx, 2*time.Second)
+		output, err = exec.CommandContext(fallbackCtx, "nvidia-smi",
+			"--query-gpu=name,pci.bus_id,memory.total,driver_version",
+			"--format=csv,noheader,nounits").Output()
+		fallbackCancel()
+		if err != nil {
+			if ctx.Err() != nil { return nil, ctx.Err() }
+			return nil, nil // Optional tool; base OS inventory remains useful.
+		}
 	}
 	return parseNvidiaSMIOutput(string(output)), nil
 }
@@ -29,9 +39,24 @@ func parseNvidiaSMIOutput(output string) []GPUDevice {
 		if len(fields) < 4 { continue }
 		name := strings.TrimSpace(fields[0])
 		if name == "" || strings.Contains(strings.ToLower(name), "failed") { continue }
-		device := GPUDevice{Name: name, Vendor: "NVIDIA", BusID: strings.TrimSpace(fields[1]), DriverVersion: strings.TrimSpace(fields[3]), DetectionSource: "nvidia-smi"}
-		if mib, err := strconv.ParseUint(strings.TrimSpace(fields[2]), 10, 64); err == nil && mib <= (uint64(1)<<50)/(1024*1024) {
-			device.VRAMTotalBytes = mib * 1024 * 1024
+		device := GPUDevice{Name: name, Vendor: "NVIDIA", BusID: strings.TrimSpace(fields[1]), DetectionSource: "nvidia-smi"}
+		totalIndex, driverIndex := 2, 3
+		if len(fields) >= 7 {
+			// Current query format includes VRAM used, utilization and temperature.
+			totalIndex, driverIndex = 2, 4
+			if used, ok := parseNvidiaMiB(fields[3]); ok {
+				device.VRAMUsedBytes = &used
+			}
+			if utilization, ok := parseGPUPercent(fields[5]); ok {
+				device.UtilizationPercent = &utilization
+			}
+			if temperature, ok := parseGPUTemperature(fields[6]); ok {
+				device.TemperatureCelsius = &temperature
+			}
+		}
+		device.DriverVersion = strings.TrimSpace(fields[driverIndex])
+		if total, ok := parseNvidiaMiB(fields[totalIndex]); ok {
+			device.VRAMTotalBytes = total
 		}
 		devices = append(devices, device)
 	}
@@ -129,4 +154,32 @@ func sortGPUs(devices []GPUDevice) {
 		if devices[i].Vendor != devices[j].Vendor { return devices[i].Vendor < devices[j].Vendor }
 		return devices[i].Name < devices[j].Name
 	})
+}
+
+
+// NVIDIA reports memory capacities in MiB. Unknown values such as N/A are omitted.
+func parseNvidiaMiB(raw string) (uint64, bool) {
+	value, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	if err != nil || value > (uint64(1)<<50)/(1024*1024) {
+		return 0, false
+	}
+	return value * 1024 * 1024, true
+}
+
+func parseGPUPercent(raw string) (float64, bool) {
+	raw = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), "%"))
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || !(value >= 0 && value <= 100) {
+		return 0, false
+	}
+	return value, true
+}
+
+func parseGPUTemperature(raw string) (float64, bool) {
+	raw = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), "C"))
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || !(value >= -40 && value <= 150) {
+		return 0, false
+	}
+	return value, true
 }

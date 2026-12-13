@@ -1,13 +1,17 @@
 package pairing
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
 
 func newDevice(t *testing.T, invitation Invitation, deviceID string) (PairingRequest, ed25519.PublicKey) {
@@ -131,6 +135,8 @@ func TestPersistedAuthorityRetainsPendingInvitationsAndMembership(t *testing.T) 
 	reloadedAgain, err := LoadAuthority("cluster-persist", private)
 	if err != nil { t.Fatal(err) }
 	if !reloadedAgain.IsDeviceActive("persisted-device") { t.Fatal("approved membership was not restored") }
+	savedTask, err := reloadedAgain.CreateWorkloadTask(workload.KindMatrixMultiply, json.RawMessage(`{"size":8,"seed":17}`))
+	if err != nil { t.Fatalf("create persisted workload: %v", err) }
 	persistedMembers := reloadedAgain.ListMembers()
 	if len(persistedMembers) != 1 || persistedMembers[0].DeviceName != "Test computer" {
 		t.Fatalf("persisted member name was not restored: %+v", persistedMembers)
@@ -140,6 +146,12 @@ func TestPersistedAuthorityRetainsPendingInvitationsAndMembership(t *testing.T) 
 	lastLoad, err := LoadAuthority("cluster-persist", private)
 	if err != nil { t.Fatal(err) }
 	if lastLoad.IsDeviceActive("persisted-device") { t.Fatal("revocation was not restored") }
+	persistedTasks := lastLoad.ListWorkloadTasks()
+	foundTask := false
+	for _, item := range persistedTasks {
+		if item.ID == savedTask.ID && item.Status == workload.StatusQueued { foundTask = true }
+	}
+	if !foundTask { t.Fatalf("persisted workload was not restored: %+v", persistedTasks) }
 }
 
 
@@ -241,3 +253,253 @@ func TestMemberHeartbeatOnlineStateAndRevocation(t *testing.T) {
 		t.Fatalf("revoked member should be offline: %+v", members)
 	}
 }
+
+func approveWorkloadTestDevice(t *testing.T, authority *Authority, deviceID string) {
+	t.Helper()
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	request, _ := newDevice(t, invitation, deviceID)
+	pending, err := authority.RequestPairing(request)
+	if err != nil { t.Fatal(err) }
+	if _, err := authority.ApprovePending(pending.RequestID); err != nil { t.Fatal(err) }
+	if err := authority.SetMemberComputePolicy(deviceID, workload.Policy{
+		Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 64 << 20,
+	}); err != nil { t.Fatal(err) }
+}
+
+func TestWorkloadQueueClaimsVerifiesAndCancelsTasks(t *testing.T) {
+	authority, err := NewAuthority("workload-cluster")
+	if err != nil { t.Fatal(err) }
+	approveWorkloadTestDevice(t, authority, "worker-one")
+
+	task, err := authority.CreateWorkloadTask(workload.KindMatrixMultiply, json.RawMessage(`{"size":16,"seed":42}`))
+	if err != nil { t.Fatal(err) }
+	claimed, err := authority.ClaimWorkloadTask("worker-one", workload.ClaimRequest{
+		CPUWorkers: 2, MemoryLimitBytes: 64 << 20,
+	})
+	if err != nil { t.Fatal(err) }
+	if claimed == nil || claimed.ID != task.ID || claimed.Status != workload.StatusRunning || claimed.Attempts != 1 {
+		t.Fatalf("unexpected claimed workload: %+v", claimed)
+	}
+
+	result, err := workload.Execute(context.Background(), *claimed, workload.Policy{
+		Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 64 << 20,
+	})
+	if err != nil { t.Fatal(err) }
+	if err := authority.CompleteWorkloadTask("worker-one", task.ID, workload.Completion{Result: result}); err != nil {
+		t.Fatalf("complete verified workload: %v", err)
+	}
+
+	tasks := authority.ListWorkloadTasks()
+	var completed *workload.Task
+	for i := range tasks {
+		if tasks[i].ID == task.ID { completed = &tasks[i] }
+	}
+	if completed == nil || completed.Status != workload.StatusCompleted || len(completed.Result) == 0 {
+		t.Fatalf("completed workload was not persisted: %+v", completed)
+	}
+	var matrixResult workload.MatrixMultiplyResult
+	if err := json.Unmarshal(completed.Result, &matrixResult); err != nil { t.Fatal(err) }
+	if !matrixResult.Verified { t.Fatal("controller did not preserve verified result") }
+
+	queued, err := authority.CreateWorkloadTask(workload.KindMatrixMultiply, json.RawMessage(`{"size":8,"seed":1}`))
+	if err != nil { t.Fatal(err) }
+	if err := authority.CancelWorkloadTask(queued.ID); err != nil { t.Fatal(err) }
+	for _, item := range authority.ListWorkloadTasks() {
+		if item.ID == queued.ID && item.Status != workload.StatusCancelled {
+			t.Fatalf("queued task cancellation status = %q", item.Status)
+		}
+	}
+}
+
+func TestWorkloadTaskIsRequeuedAfterLeaseExpires(t *testing.T) {
+	authority, err := NewAuthority("lease-cluster")
+	if err != nil { t.Fatal(err) }
+	now := time.Now().UTC()
+	authority.now = func() time.Time { return now }
+	approveWorkloadTestDevice(t, authority, "worker-one")
+	approveWorkloadTestDevice(t, authority, "worker-two")
+
+	task, err := authority.CreateWorkloadTask(workload.KindMatrixMultiply, json.RawMessage(`{"size":8,"seed":3}`))
+	if err != nil { t.Fatal(err) }
+	first, err := authority.ClaimWorkloadTask("worker-one", workload.ClaimRequest{CPUWorkers: 1, MemoryLimitBytes: 64 << 20})
+	if err != nil || first == nil { t.Fatalf("first claim = %+v, err=%v", first, err) }
+	now = now.Add(workload.LeaseDuration + time.Second)
+	second, err := authority.ClaimWorkloadTask("worker-two", workload.ClaimRequest{CPUWorkers: 1, MemoryLimitBytes: 64 << 20})
+	if err != nil { t.Fatal(err) }
+	if second == nil || second.ID != task.ID || second.AssignedDeviceID != "worker-two" || second.Attempts != 2 {
+		t.Fatalf("expired task was not safely reclaimed: %+v", second)
+	}
+}
+
+func TestRevokingWorkerRequeuesItsActiveTask(t *testing.T) {
+	authority, err := NewAuthority("revoke-workload-cluster")
+	if err != nil { t.Fatal(err) }
+	approveWorkloadTestDevice(t, authority, "worker-one")
+	approveWorkloadTestDevice(t, authority, "worker-two")
+	task, err := authority.CreateWorkloadTask(workload.KindMatrixMultiply, json.RawMessage(`{"size":8,"seed":9}`))
+	if err != nil { t.Fatal(err) }
+	claimed, err := authority.ClaimWorkloadTask("worker-one", workload.ClaimRequest{CPUWorkers: 1, MemoryLimitBytes: 64 << 20})
+	if err != nil || claimed == nil { t.Fatalf("claim = %+v, err=%v", claimed, err) }
+	if err := authority.RevokeDevice("worker-one"); err != nil { t.Fatal(err) }
+	reclaimed, err := authority.ClaimWorkloadTask("worker-two", workload.ClaimRequest{CPUWorkers: 1, MemoryLimitBytes: 64 << 20})
+	if err != nil { t.Fatal(err) }
+	if reclaimed == nil || reclaimed.ID != task.ID || reclaimed.AssignedDeviceID != "worker-two" {
+		t.Fatalf("active task was not requeued after revocation: %+v", reclaimed)
+	}
+}
+
+
+func TestApprovedMemberCannotClaimWithoutComputeOptIn(t *testing.T) {
+	authority, err := NewAuthority("opt-in-cluster")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	request, _ := newDevice(t, invitation, "not-opted-in")
+	pending, err := authority.RequestPairing(request)
+	if err != nil { t.Fatal(err) }
+	if _, err := authority.ApprovePending(pending.RequestID); err != nil { t.Fatal(err) }
+	_, err = authority.ClaimWorkloadTask("not-opted-in", workload.ClaimRequest{
+		CPUWorkers: 1, MemoryLimitBytes: 64 << 20,
+	})
+	if err == nil {
+		t.Fatal("approved but non-opted-in member claimed compute work")
+	}
+}
+
+func TestControllerComputePolicyPersistence(t *testing.T) {
+	dir := t.TempDir()
+	private := filepath.Join(dir, "authority.key")
+	authority, err := NewAuthority("policy-persist-cluster")
+	if err != nil { t.Fatal(err) }
+	if err := os.WriteFile(private, authority.private, 0o600); err != nil { t.Fatal(err) }
+	authority.statePath = private + ".state.json"
+	approveWorkloadTestDevice(t, authority, "policy-worker")
+
+	reloaded, err := LoadAuthority("policy-persist-cluster", private)
+	if err != nil { t.Fatal(err) }
+	task, err := reloaded.CreateWorkloadTask(workload.KindMatrixMultiply, json.RawMessage(`{"size":8,"seed":2}`))
+	if err != nil { t.Fatal(err) }
+	claimed, err := reloaded.ClaimWorkloadTask("policy-worker", workload.ClaimRequest{
+		CPUWorkers: 2, MemoryLimitBytes: 64 << 20,
+	})
+	if err != nil { t.Fatal(err) }
+	if claimed == nil || claimed.ID != task.ID {
+		t.Fatalf("persisted compute opt-in was not restored: %+v", claimed)
+	}
+}
+
+
+func TestMatrixBatchShardsCanBeClaimedBySeparateWorkers(t *testing.T) {
+	authority, err := NewAuthority("distributed-matrix-cluster")
+	if err != nil { t.Fatal(err) }
+	approveWorkloadTestDevice(t, authority, "matrix-worker-one")
+	approveWorkloadTestDevice(t, authority, "matrix-worker-two")
+	tasks, err := authority.CreateMatrixBatch(32, 99)
+	if err != nil { t.Fatal(err) }
+	if len(tasks) != 4 { t.Fatalf("expected four row shards, got %d", len(tasks)) }
+
+	capacity := workload.ClaimRequest{CPUWorkers: 2, MemoryLimitBytes: 64 << 20}
+	first, err := authority.ClaimWorkloadTask("matrix-worker-one", capacity)
+	if err != nil { t.Fatal(err) }
+	second, err := authority.ClaimWorkloadTask("matrix-worker-two", capacity)
+	if err != nil { t.Fatal(err) }
+	if first == nil || second == nil { t.Fatalf("expected two workers to claim a shard: first=%+v second=%+v", first, second) }
+	if first.BatchID != second.BatchID || first.ID == second.ID {
+		t.Fatalf("workers did not claim separate tasks from the same batch: %+v / %+v", first, second)
+	}
+	var firstPayload, secondPayload workload.MatrixMultiplyPayload
+	_ = json.Unmarshal(first.Payload, &firstPayload)
+	_ = json.Unmarshal(second.Payload, &secondPayload)
+	if firstPayload.RowStart == secondPayload.RowStart || firstPayload.RowEnd == secondPayload.RowEnd {
+		t.Fatalf("workers were assigned overlapping row ranges: %+v / %+v", firstPayload, secondPayload)
+	}
+}
+
+
+func TestControllerHostCanContributeToItsOwnCluster(t *testing.T) {
+	authority, err := NewAuthority("controller-worker-cluster")
+	if err != nil { t.Fatal(err) }
+	policy := workload.Policy{Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 64 << 20}
+	if err := authority.SetControllerComputePolicy(policy); err != nil { t.Fatal(err) }
+
+	tasks, err := authority.CreateMatrixBatch(16, 55)
+	if err != nil { t.Fatal(err) }
+	claimed, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{
+		CPUWorkers: 2, MemoryLimitBytes: 64 << 20,
+	})
+	if err != nil || claimed == nil { t.Fatalf("controller failed to claim local work: %+v, %v", claimed, err) }
+	if claimed.BatchID != tasks[0].BatchID || !claimed.AssignedController || claimed.AssignedDeviceID != "" {
+		t.Fatalf("unexpected controller task assignment: %+v", claimed)
+	}
+	result, err := workload.Execute(context.Background(), *claimed, policy)
+	if err != nil { t.Fatal(err) }
+	if err := authority.CompleteControllerWorkloadTask(claimed.ID, workload.Completion{Result: result}); err != nil {
+		t.Fatalf("controller host could not complete its task: %v", err)
+	}
+}
+
+func TestDisablingControllerComputePolicyCancelsRunningTask(t *testing.T) {
+	authority, err := NewAuthority("controller-policy-cancel-cluster")
+	if err != nil { t.Fatal(err) }
+	enabled := workload.Policy{Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 64 << 20}
+	disabled := workload.Policy{Enabled: false, CPUWorkers: 2, MemoryLimitBytes: 64 << 20}
+	if err := authority.SetControllerComputePolicy(enabled); err != nil { t.Fatal(err) }
+	tasks, err := authority.CreateMatrixBatch(16, 56)
+	if err != nil { t.Fatal(err) }
+	claimed, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{CPUWorkers: 2, MemoryLimitBytes: 64 << 20})
+	if err != nil || claimed == nil { t.Fatalf("claim = %+v, err=%v", claimed, err) }
+	if err := authority.SetControllerComputePolicy(disabled); err != nil { t.Fatal(err) }
+	result, err := workload.Execute(context.Background(), *claimed, enabled)
+	if err != nil { t.Fatal(err) }
+	if err := authority.CompleteControllerWorkloadTask(claimed.ID, workload.Completion{Result: result}); err != nil { t.Fatal(err) }
+
+	var cancelled *workload.Task
+	for _, item := range authority.ListWorkloadTasks() {
+		if item.ID == tasks[0].ID || item.ID == claimed.ID {
+			if item.ID == claimed.ID { copy := item; cancelled = &copy }
+		}
+	}
+	if cancelled == nil || cancelled.Status != workload.StatusCancelled {
+		t.Fatalf("controller policy disable did not cancel its assigned task: %+v", cancelled)
+	}
+}
+
+func TestControllerComputePolicySurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	private := filepath.Join(dir, "authority.key")
+	authority, err := NewAuthority("controller-worker-persistence")
+	if err != nil { t.Fatal(err) }
+	if err := os.WriteFile(private, authority.private, 0o600); err != nil { t.Fatal(err) }
+	authority.statePath = private + ".state.json"
+	policy := workload.Policy{Enabled: true, CPUWorkers: 3, MemoryLimitBytes: 128 << 20}
+	if err := authority.SetControllerComputePolicy(policy); err != nil { t.Fatal(err) }
+
+	reloaded, err := LoadAuthority("controller-worker-persistence", private)
+	if err != nil { t.Fatal(err) }
+	restored, configured := reloaded.ControllerComputePolicyState()
+	if !configured || !restored.Enabled || restored.CPUWorkers != 3 || restored.MemoryLimitBytes != 128<<20 {
+		t.Fatalf("controller worker policy was not restored: %+v (configured=%v)", restored, configured)
+	}
+}
+
+
+func TestControllerLikeDeviceIDCannotBypassMemberComputeOptIn(t *testing.T) {
+	authority, err := NewAuthority("controller-id-not-privileged")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	deviceID := "__homecluster_controller__"
+	request, _ := newDevice(t, invitation, deviceID)
+	pending, err := authority.RequestPairing(request)
+	if err != nil { t.Fatal(err) }
+	if _, err := authority.ApprovePending(pending.RequestID); err != nil { t.Fatal(err) }
+	_, err = authority.ClaimWorkloadTask(deviceID, workload.ClaimRequest{
+		CPUWorkers: 1, MemoryLimitBytes: 64 << 20,
+	})
+	if err == nil {
+		t.Fatal("member with controller-like device ID bypassed its own compute opt-in")
+	}
+}
+
+

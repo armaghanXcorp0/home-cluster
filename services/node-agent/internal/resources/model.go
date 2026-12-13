@@ -23,8 +23,11 @@ type GPUDevice struct {
 	BusID           string `json:"bus_id,omitempty"`
 	Driver          string `json:"driver,omitempty"`
 	DriverVersion   string `json:"driver_version,omitempty"`
-	VRAMTotalBytes  uint64 `json:"vram_total_bytes,omitempty"`
-	DetectionSource string `json:"detection_source"`
+	VRAMTotalBytes     uint64   `json:"vram_total_bytes,omitempty"`
+	VRAMUsedBytes      *uint64  `json:"vram_used_bytes,omitempty"`
+	UtilizationPercent *float64 `json:"utilization_percent,omitempty"`
+	TemperatureCelsius *float64 `json:"temperature_celsius,omitempty"`
+	DetectionSource    string   `json:"detection_source"`
 }
 
 type CPUStats struct {

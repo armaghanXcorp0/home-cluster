@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
 
 const (
@@ -123,6 +124,9 @@ type persistedState struct {
 	Completed           map[string]persistedCompleted      `json:"completed_requests"`
 	ResourceSnapshots  map[string]resources.Snapshot     `json:"resource_snapshots,omitempty"`
 	MemberNames map[string]string `json:"member_names,omitempty"`
+	WorkloadTasks map[string]workload.Task `json:"workload_tasks,omitempty"`
+	ComputePolicies map[string]workload.Policy `json:"compute_policies,omitempty"`
+	ControllerComputePolicy *workload.Policy `json:"controller_compute_policy,omitempty"`
 }
 
 type Authority struct {
@@ -138,6 +142,10 @@ type Authority struct {
 	lastSeen       map[string]time.Time
 	resourceSnapshots map[string]resources.Snapshot
 	memberNames map[string]string
+	workloadTasks map[string]workload.Task
+	computePolicies map[string]workload.Policy
+	controllerComputePolicy workload.Policy
+	controllerComputePolicySet bool
 	statePath      string
 	now            func() time.Time
 }
@@ -168,6 +176,8 @@ func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
 		lastSeen:       make(map[string]time.Time),
 		resourceSnapshots: make(map[string]resources.Snapshot),
 		memberNames: make(map[string]string),
+		workloadTasks: make(map[string]workload.Task),
+		computePolicies: make(map[string]workload.Policy),
 		now:            time.Now,
 	}
 }
@@ -467,14 +477,39 @@ func (a *Authority) RevokeDevice(deviceID string) error {
 	}
 	previous := a.revoked[deviceID]
 	lastSeen, hadLastSeen := a.lastSeen[deviceID]
+	previousPolicy, hadPolicy := a.computePolicies[deviceID]
 	resourceSnapshot, hadResourceSnapshot := a.resourceSnapshots[deviceID]
 	a.revoked[deviceID] = true
 	delete(a.lastSeen, deviceID)
 	delete(a.resourceSnapshots, deviceID)
+	delete(a.computePolicies, deviceID)
+	previousTasks := make(map[string]workload.Task)
+	for id, task := range a.workloadTasks {
+		if !task.AssignedController && task.AssignedDeviceID == deviceID && (task.Status == workload.StatusRunning || task.Status == workload.StatusCancelRequested) {
+			previousTasks[id] = task
+			task.AssignedDeviceID = ""
+			task.AssignedController = false
+			task.LeaseExpiresAt = time.Time{}
+			if task.Status == workload.StatusCancelRequested {
+				task.Status = workload.StatusCancelled
+				task.Error = ""
+			} else if task.Attempts >= workload.MaxAttempts {
+				task.Status = workload.StatusFailed
+				task.Error = "worker membership was revoked after maximum attempts"
+			} else {
+				task.Status = workload.StatusQueued
+				task.Error = ""
+			}
+			task.UpdatedAtUTC = a.now().UTC()
+			a.workloadTasks[id] = task
+		}
+	}
 	if err := a.saveLocked(); err != nil {
 		a.revoked[deviceID] = previous
 		if hadLastSeen { a.lastSeen[deviceID] = lastSeen }
 		if hadResourceSnapshot { a.resourceSnapshots[deviceID] = resourceSnapshot }
+		if hadPolicy { a.computePolicies[deviceID] = previousPolicy }
+		for id, task := range previousTasks { a.workloadTasks[id] = task }
 		return fmt.Errorf("persist device revocation: %w", err)
 	}
 	return nil
@@ -532,6 +567,428 @@ func (a *Authority) SaveResourceSnapshot(deviceID string, snapshot resources.Sna
 	return nil
 }
 
+
+func (a *Authority) CreateWorkloadTask(kind string, payload json.RawMessage) (workload.Task, error) {
+	task, err := workload.NewTask(kind, payload, a.now())
+	if err != nil {
+		return workload.Task{}, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	active := 0
+	for _, item := range a.workloadTasks {
+		if item.Status == workload.StatusQueued || item.Status == workload.StatusRunning || item.Status == workload.StatusCancelRequested {
+			active++
+		}
+	}
+	if active >= 256 {
+		return workload.Task{}, errors.New("the cluster workload queue is full")
+	}
+	pruned := make(map[string]workload.Task)
+	if len(a.workloadTasks) >= workload.MaxTaskHistory {
+		terminal := make([]workload.Task, 0, len(a.workloadTasks))
+		for _, item := range a.workloadTasks {
+			if item.Status == workload.StatusCompleted || item.Status == workload.StatusFailed || item.Status == workload.StatusCancelled {
+				terminal = append(terminal, item)
+			}
+		}
+		sort.Slice(terminal, func(i, j int) bool {
+			return terminal[i].CreatedAtUTC.Before(terminal[j].CreatedAtUTC)
+		})
+		for _, item := range terminal {
+			if len(a.workloadTasks) < workload.MaxTaskHistory { break }
+			pruned[item.ID] = item
+			delete(a.workloadTasks, item.ID)
+		}
+		if len(a.workloadTasks) >= workload.MaxTaskHistory {
+			for id, previous := range pruned { a.workloadTasks[id] = previous }
+			return workload.Task{}, errors.New("workload history is full because every saved task is still active")
+		}
+	}
+	a.workloadTasks[task.ID] = task
+	if err := a.saveLocked(); err != nil {
+		delete(a.workloadTasks, task.ID)
+		for id, previous := range pruned { a.workloadTasks[id] = previous }
+		return workload.Task{}, fmt.Errorf("persist workload task: %w", err)
+	}
+	return task, nil
+}
+
+
+func (a *Authority) CreateMatrixBatch(size int, seed int64) ([]workload.Task, error) {
+	tasks, err := workload.NewMatrixBatch(size, seed, a.now())
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	active := 0
+	for _, item := range a.workloadTasks {
+		if item.Status == workload.StatusQueued || item.Status == workload.StatusRunning || item.Status == workload.StatusCancelRequested {
+			active++
+		}
+	}
+	if active+len(tasks) > 256 {
+		return nil, errors.New("the cluster workload queue does not have enough free slots for this matrix batch")
+	}
+
+	needed := len(a.workloadTasks) + len(tasks) - workload.MaxTaskHistory
+	pruned := make(map[string]workload.Task)
+	if needed > 0 {
+		terminal := make([]workload.Task, 0, len(a.workloadTasks))
+		for _, item := range a.workloadTasks {
+			if item.Status == workload.StatusCompleted || item.Status == workload.StatusFailed || item.Status == workload.StatusCancelled {
+				terminal = append(terminal, item)
+			}
+		}
+		sort.Slice(terminal, func(i, j int) bool {
+			return terminal[i].CreatedAtUTC.Before(terminal[j].CreatedAtUTC)
+		})
+		if len(terminal) < needed {
+			return nil, errors.New("workload history is full because not enough completed tasks can be pruned")
+		}
+		for _, item := range terminal[:needed] {
+			pruned[item.ID] = item
+			delete(a.workloadTasks, item.ID)
+		}
+	}
+
+	for _, task := range tasks {
+		a.workloadTasks[task.ID] = task
+	}
+	if err := a.saveLocked(); err != nil {
+		for _, task := range tasks {
+			delete(a.workloadTasks, task.ID)
+		}
+		for id, previous := range pruned {
+			a.workloadTasks[id] = previous
+		}
+		return nil, fmt.Errorf("persist matrix workload batch: %w", err)
+	}
+	return tasks, nil
+}
+
+func (a *Authority) ListWorkloadBatches() []workload.MatrixBatchSummary {
+	return workload.SummarizeMatrixBatches(a.ListWorkloadTasks())
+}
+
+func (a *Authority) ListWorkloadTasks() []workload.Task {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	result := make([]workload.Task, 0, len(a.workloadTasks))
+	for _, task := range a.workloadTasks {
+		task.Payload = append(json.RawMessage(nil), task.Payload...)
+		task.Result = append(json.RawMessage(nil), task.Result...)
+		result = append(result, task)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].CreatedAtUTC.Equal(result[j].CreatedAtUTC) {
+			return result[i].ID < result[j].ID
+		}
+		return result[i].CreatedAtUTC.After(result[j].CreatedAtUTC)
+	})
+	return result
+}
+
+func (a *Authority) CancelWorkloadTask(taskID string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	task, exists := a.workloadTasks[taskID]
+	if !exists {
+		return errors.New("workload task was not found")
+	}
+	switch task.Status {
+	case workload.StatusQueued:
+		task.Status = workload.StatusCancelled
+	case workload.StatusRunning:
+		task.Status = workload.StatusCancelRequested
+	case workload.StatusCancelRequested, workload.StatusCancelled:
+		return nil
+	default:
+		return errors.New("a completed workload task cannot be cancelled")
+	}
+	previous := a.workloadTasks[taskID]
+	task.UpdatedAtUTC = a.now().UTC()
+	a.workloadTasks[taskID] = task
+	if err := a.saveLocked(); err != nil {
+		a.workloadTasks[taskID] = previous
+		return fmt.Errorf("persist workload cancellation: %w", err)
+	}
+	return nil
+}
+
+func (a *Authority) ClaimWorkloadTask(deviceID string, capacity workload.ClaimRequest) (*workload.Task, error) {
+	return a.claimWorkloadTask(deviceID, false, capacity)
+}
+
+func (a *Authority) ClaimControllerWorkloadTask(capacity workload.ClaimRequest) (*workload.Task, error) {
+	return a.claimWorkloadTask("", true, capacity)
+}
+
+func (a *Authority) claimWorkloadTask(deviceID string, isController bool, capacity workload.ClaimRequest) (*workload.Task, error) {
+	if capacity.CPUWorkers < 1 || capacity.CPUWorkers > 64 || capacity.MemoryLimitBytes < workload.MinimumMemory {
+		return nil, errors.New("worker capacity is invalid")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var approvedPolicy workload.Policy
+	if isController {
+		if !a.controllerComputePolicySet || !a.controllerComputePolicy.Enabled {
+			return nil, errors.New("controller has not enabled compute sharing")
+		}
+		approvedPolicy = a.controllerComputePolicy
+	} else {
+		if _, exists := a.members[deviceID]; !exists || a.revoked[deviceID] {
+			return nil, errors.New("device membership is not active")
+		}
+		policy, optedIn := a.computePolicies[deviceID]
+		if !optedIn || !policy.Enabled {
+			return nil, errors.New("member has not enabled compute sharing")
+		}
+		approvedPolicy = policy
+	}
+	if capacity.CPUWorkers > approvedPolicy.CPUWorkers || capacity.MemoryLimitBytes > approvedPolicy.MemoryLimitBytes {
+		return nil, errors.New("worker capacity exceeds the approved compute policy")
+	}
+
+	now := a.now().UTC()
+	previous := make(map[string]workload.Task)
+	changed := false
+	for id, item := range a.workloadTasks {
+		if (item.Status == workload.StatusRunning || item.Status == workload.StatusCancelRequested) && !item.LeaseExpiresAt.IsZero() && !item.LeaseExpiresAt.After(now) {
+			previous[id] = item
+			item.AssignedDeviceID = ""
+			item.AssignedController = false
+			item.LeaseExpiresAt = time.Time{}
+			if item.Status == workload.StatusCancelRequested {
+				item.Status = workload.StatusCancelled
+				item.Error = ""
+			} else if item.Attempts >= workload.MaxAttempts {
+				item.Status = workload.StatusFailed
+				item.Error = "worker lease expired after maximum attempts"
+			} else {
+				item.Status = workload.StatusQueued
+				item.Error = ""
+			}
+			item.UpdatedAtUTC = now
+			a.workloadTasks[id] = item
+			changed = true
+		}
+	}
+	for _, item := range a.workloadTasks {
+		assignedToThisWorker := (isController && item.AssignedController) ||
+			(!isController && !item.AssignedController && item.AssignedDeviceID == deviceID)
+		if (item.Status == workload.StatusRunning || item.Status == workload.StatusCancelRequested) &&
+			assignedToThisWorker && item.LeaseExpiresAt.After(now) {
+			if changed {
+				if err := a.saveLocked(); err != nil {
+					for id, prior := range previous { a.workloadTasks[id] = prior }
+					return nil, fmt.Errorf("persist expired workload leases: %w", err)
+				}
+			}
+			return nil, nil
+		}
+	}
+
+	queued := make([]workload.Task, 0, len(a.workloadTasks))
+	for _, item := range a.workloadTasks {
+		if item.Status == workload.StatusQueued {
+			queued = append(queued, item)
+		}
+	}
+	sort.Slice(queued, func(i, j int) bool {
+		if queued[i].CreatedAtUTC.Equal(queued[j].CreatedAtUTC) {
+			return queued[i].ID < queued[j].ID
+		}
+		return queued[i].CreatedAtUTC.Before(queued[j].CreatedAtUTC)
+	})
+	for _, candidate := range queued {
+		requiredMemory, err := workload.EstimatedMemoryBytes(candidate)
+		if err != nil {
+			candidate.Status = workload.StatusFailed
+			candidate.Error = "stored workload payload failed validation"
+			candidate.UpdatedAtUTC = now
+			previous[candidate.ID] = a.workloadTasks[candidate.ID]
+			a.workloadTasks[candidate.ID] = candidate
+			changed = true
+			continue
+		}
+		if requiredMemory > capacity.MemoryLimitBytes || capacity.CPUWorkers < 1 {
+			continue
+		}
+		candidate.Status = workload.StatusRunning
+		candidate.AssignedDeviceID = deviceID
+		candidate.AssignedController = isController
+		candidate.LeaseExpiresAt = now.Add(workload.LeaseDuration)
+		candidate.Attempts++
+		candidate.UpdatedAtUTC = now
+		previous[candidate.ID] = a.workloadTasks[candidate.ID]
+		a.workloadTasks[candidate.ID] = candidate
+		changed = true
+		if err := a.saveLocked(); err != nil {
+			for id, prior := range previous { a.workloadTasks[id] = prior }
+			return nil, fmt.Errorf("persist workload assignment: %w", err)
+		}
+		copy := candidate
+		copy.Payload = append(json.RawMessage(nil), candidate.Payload...)
+		return &copy, nil
+	}
+	if changed {
+		if err := a.saveLocked(); err != nil {
+			for id, prior := range previous { a.workloadTasks[id] = prior }
+			return nil, fmt.Errorf("persist workload queue recovery: %w", err)
+		}
+	}
+	return nil, nil
+}
+
+func (a *Authority) CompleteWorkloadTask(deviceID, taskID string, completion workload.Completion) error {
+	return a.completeWorkloadTask(deviceID, false, taskID, completion)
+}
+
+func (a *Authority) CompleteControllerWorkloadTask(taskID string, completion workload.Completion) error {
+	return a.completeWorkloadTask("", true, taskID, completion)
+}
+
+func (a *Authority) completeWorkloadTask(deviceID string, isController bool, taskID string, completion workload.Completion) error {
+	if len(completion.Result) > workload.MaxResultBytes {
+		return errors.New("workload result exceeds the size limit")
+	}
+	if len(completion.Result) > 0 && !json.Valid(completion.Result) {
+		return errors.New("workload result is not valid JSON")
+	}
+	if len(completion.Error) > 1024 {
+		completion.Error = completion.Error[:1024]
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	task, exists := a.workloadTasks[taskID]
+	if !exists {
+		return errors.New("workload task was not found")
+	}
+	if (isController && !task.AssignedController) ||
+		(!isController && (task.AssignedController || task.AssignedDeviceID != deviceID)) ||
+		(task.Status != workload.StatusRunning && task.Status != workload.StatusCancelRequested) {
+		return errors.New("workload task is not assigned to this active worker")
+	}
+	task.UpdatedAtUTC = a.now().UTC()
+	task.LeaseExpiresAt = time.Time{}
+	task.AssignedDeviceID = ""
+	task.AssignedController = false
+	if task.Status == workload.StatusCancelRequested {
+		task.Status = workload.StatusCancelled
+		task.Result = nil
+		task.Error = ""
+	} else if completion.Error != "" {
+		task.Status = workload.StatusFailed
+		task.Error = completion.Error
+		task.Result = nil
+	} else {
+		if len(completion.Result) == 0 {
+			return errors.New("successful workload completion must include a result")
+		}
+		if err := workload.VerifyResult(task, completion.Result); err != nil {
+			return fmt.Errorf("controller rejected the workload output: %w", err)
+		}
+		task.Status = workload.StatusCompleted
+		task.Result = append(json.RawMessage(nil), completion.Result...)
+		task.Error = ""
+	}
+	previous := a.workloadTasks[taskID]
+	a.workloadTasks[taskID] = task
+	if !isController {
+		a.lastSeen[deviceID] = a.now().UTC()
+	}
+	if err := a.saveLocked(); err != nil {
+		a.workloadTasks[taskID] = previous
+		return fmt.Errorf("persist workload completion: %w", err)
+	}
+	return nil
+}
+
+
+
+func (a *Authority) ControllerComputePolicyState() (workload.Policy, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.controllerComputePolicySet {
+		return workload.DefaultPolicy(), false
+	}
+	return a.controllerComputePolicy, true
+}
+
+func (a *Authority) SetControllerComputePolicy(policy workload.Policy) error {
+	if policy.CPUWorkers < 1 || policy.CPUWorkers > 64 || policy.MemoryLimitBytes < workload.MinimumMemory {
+		return errors.New("controller compute policy is outside supported CPU or memory limits")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	previous, wasSet := a.controllerComputePolicy, a.controllerComputePolicySet
+	previousTasks := make(map[string]workload.Task)
+	policy.UpdatedAtUTC = a.now().UTC()
+	a.controllerComputePolicy = policy
+	a.controllerComputePolicySet = true
+	if !policy.Enabled {
+		for id, task := range a.workloadTasks {
+			if task.AssignedController && task.Status == workload.StatusRunning {
+				previousTasks[id] = task
+				task.Status = workload.StatusCancelRequested
+				task.UpdatedAtUTC = a.now().UTC()
+				a.workloadTasks[id] = task
+			}
+		}
+	}
+	if err := a.saveLocked(); err != nil {
+		a.controllerComputePolicy = previous
+		a.controllerComputePolicySet = wasSet
+		for id, task := range previousTasks { a.workloadTasks[id] = task }
+		return fmt.Errorf("persist controller compute policy: %w", err)
+	}
+	return nil
+}
+
+func (a *Authority) SetMemberComputePolicy(deviceID string, policy workload.Policy) error {
+	if policy.CPUWorkers < 1 || policy.CPUWorkers > 64 || policy.MemoryLimitBytes < workload.MinimumMemory {
+		return errors.New("member compute policy is outside supported CPU or memory limits")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, exists := a.members[deviceID]; !exists || a.revoked[deviceID] {
+		return errors.New("device membership is not active")
+	}
+	previous, hadPrevious := a.computePolicies[deviceID]
+	if hadPrevious && previous.Enabled == policy.Enabled &&
+		previous.CPUWorkers == policy.CPUWorkers &&
+		previous.MemoryLimitBytes == policy.MemoryLimitBytes {
+		return nil
+	}
+	if policy.UpdatedAtUTC.IsZero() {
+		policy.UpdatedAtUTC = a.now().UTC()
+	} else {
+		policy.UpdatedAtUTC = policy.UpdatedAtUTC.UTC()
+	}
+	previousTasks := make(map[string]workload.Task)
+	a.computePolicies[deviceID] = policy
+	if !policy.Enabled {
+		for id, task := range a.workloadTasks {
+			if task.AssignedDeviceID == deviceID && task.Status == workload.StatusRunning {
+				previousTasks[id] = task
+				task.Status = workload.StatusCancelRequested
+				task.UpdatedAtUTC = a.now().UTC()
+				a.workloadTasks[id] = task
+			}
+		}
+	}
+	if err := a.saveLocked(); err != nil {
+		if hadPrevious { a.computePolicies[deviceID] = previous } else { delete(a.computePolicies, deviceID) }
+		for id, task := range previousTasks { a.workloadTasks[id] = task }
+		return fmt.Errorf("persist member compute policy: %w", err)
+	}
+	return nil
+}
+
 func (a *Authority) IsDeviceActive(deviceID string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -562,6 +1019,8 @@ func (a *Authority) saveLocked() error {
 		Completed: make(map[string]persistedCompleted, len(a.completed)),
 		ResourceSnapshots: make(map[string]resources.Snapshot, len(a.resourceSnapshots)),
 		MemberNames: make(map[string]string, len(a.memberNames)),
+		WorkloadTasks: make(map[string]workload.Task, len(a.workloadTasks)),
+		ComputePolicies: make(map[string]workload.Policy, len(a.computePolicies)),
 	}
 	for id, invitation := range a.pending {
 		state.PendingInvitations[id] = persistedInvitation{
@@ -593,6 +1052,20 @@ func (a *Authority) saveLocked() error {
 	}
 	for id, snapshot := range a.resourceSnapshots {
 		if !a.revoked[id] { state.ResourceSnapshots[id] = snapshot }
+	}
+	for id, task := range a.workloadTasks {
+		task.Payload = append(json.RawMessage(nil), task.Payload...)
+		task.Result = append(json.RawMessage(nil), task.Result...)
+		state.WorkloadTasks[id] = task
+	}
+	for id, policy := range a.computePolicies {
+		if _, active := a.members[id]; active && !a.revoked[id] {
+			state.ComputePolicies[id] = policy
+		}
+	}
+	if a.controllerComputePolicySet {
+		copy := a.controllerComputePolicy
+		state.ControllerComputePolicy = &copy
 	}
 	raw, err := json.MarshalIndent(state, "", "  ")
 	if err != nil { return err }

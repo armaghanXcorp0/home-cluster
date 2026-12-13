@@ -25,6 +25,8 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/discovery"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workerprocess"
 )
 
 const (
@@ -53,6 +55,7 @@ type joinState struct {
 type memberState struct {
 	ClusterID string `json:"cluster_id"`
 	ShareResources bool `json:"share_resources"`
+	ComputePolicy workload.Policy `json:"compute_policy,omitempty"`
 	ControllerEndpoint string `json:"controller_endpoint"`
 	ControllerEndpoints []string `json:"controller_endpoints,omitempty"`
 	ControllerPort int `json:"controller_port"`
@@ -138,6 +141,261 @@ func SetResourceSharingEnabled(enabled bool) error {
 		return errors.New("join a HomeCluster before sharing computer resources")
 	}
 	return err
+}
+
+
+func ComputePolicyState() (workload.Policy, bool, error) {
+	_, _, member, err := readMemberStateFile()
+	if errors.Is(err, os.ErrNotExist) {
+		return workload.DefaultPolicy(), false, nil
+	}
+	if err != nil {
+		return workload.Policy{}, false, err
+	}
+	policy := member.ComputePolicy
+	if policy.CPUWorkers == 0 {
+		policy.CPUWorkers = 1
+	}
+	if policy.MemoryLimitBytes == 0 {
+		policy.MemoryLimitBytes = workload.MinimumMemory
+	}
+	return policy, true, nil
+}
+
+func SetComputePolicy(policy workload.Policy) error {
+	_, err := updateMemberStateFile(func(member *memberState) error {
+		if policy.Enabled && (policy.CPUWorkers < 1 || policy.CPUWorkers > 64 || policy.MemoryLimitBytes < workload.MinimumMemory) {
+			return errors.New("compute policy is outside the supported CPU or memory limits")
+		}
+		policy.UpdatedAtUTC = time.Now().UTC()
+		member.ComputePolicy = policy
+		return nil
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("join a HomeCluster before enabling compute sharing")
+	}
+	return err
+}
+
+type controllerMemberClient struct {
+	client *http.Client
+	member memberState
+	endpoint string
+}
+
+func newControllerMemberClient(ctx context.Context) (*controllerMemberClient, error) {
+	connection, err := CheckControllerConnection(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, _, member, err := readMemberStateFile()
+	if err != nil {
+		return nil, err
+	}
+	root, err := x509.ParseCertificate(member.AuthorityDER)
+	if err != nil {
+		return nil, errors.New("saved cluster authority certificate is invalid")
+	}
+	authorityPublic, ok := root.PublicKey.(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("saved cluster authority key is invalid")
+	}
+	leaf, err := x509.ParseCertificate(member.CertificateDER)
+	if err != nil {
+		return nil, errors.New("saved membership certificate is invalid")
+	}
+	if len(member.PrivateKey) != ed25519.PrivateKeySize {
+		return nil, errors.New("saved device private key is invalid")
+	}
+	invitation := pairing.Invitation{
+		Endpoint: connection.Endpoint,
+		Port: member.ControllerPort,
+		AuthorityKey: authorityPublic,
+	}
+	client, err := newPinnedClient(invitation, connection.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		client.CloseIdleConnections()
+		return nil, errors.New("pinned controller transport is unavailable")
+	}
+	transport.TLSClientConfig.Certificates = []tls.Certificate{{
+		Certificate: [][]byte{member.CertificateDER, member.AuthorityDER},
+		PrivateKey: ed25519.PrivateKey(member.PrivateKey),
+		Leaf: leaf,
+	}}
+	client.Timeout = 20 * time.Second
+	return &controllerMemberClient{client: client, member: member, endpoint: connection.Endpoint}, nil
+}
+
+func (c *controllerMemberClient) close() {
+	if c != nil && c.client != nil {
+		c.client.CloseIdleConnections()
+	}
+}
+
+func (c *controllerMemberClient) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	if c == nil || c.client == nil || !strings.HasPrefix(path, "/v1/controller/") {
+		return nil, errors.New("invalid controller workload request")
+	}
+	target := url.URL{
+		Scheme: "https",
+		Host: net.JoinHostPort(c.endpoint, fmt.Sprint(c.member.ControllerPort)),
+		Path: path,
+	}
+	request, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	return c.client.Do(request)
+}
+
+// RunWorkerOnce claims and executes at most one allow-listed task. It is a
+// no-op until the member explicitly enables compute sharing in the desktop UI.
+func RunWorkerOnce(ctx context.Context) error {
+	policy, isMember, err := ComputePolicyState()
+	if err != nil {
+		return err
+	}
+	if !isMember {
+		return nil
+	}
+	controller, err := newControllerMemberClient(ctx)
+	if err != nil {
+		return err
+	}
+	defer controller.close()
+
+	// The controller records the opt-in policy itself. It does not trust a
+	// member merely because that member possesses an otherwise valid mTLS cert.
+	policyBody, err := json.Marshal(policy)
+	if err != nil {
+		return err
+	}
+	policyResponse, err := controller.request(ctx, http.MethodPut, "/v1/controller/compute/policy", policyBody)
+	if err != nil {
+		return fmt.Errorf("synchronize compute contribution policy: %w", err)
+	}
+	defer policyResponse.Body.Close()
+	if policyResponse.StatusCode == http.StatusUnauthorized || policyResponse.StatusCode == http.StatusForbidden {
+		return ErrControllerRejected
+	}
+	if policyResponse.StatusCode != http.StatusNoContent {
+		detail, _ := io.ReadAll(io.LimitReader(policyResponse.Body, 2048))
+		return fmt.Errorf("controller rejected compute policy (%s): %s", policyResponse.Status, strings.TrimSpace(string(detail)))
+	}
+	if !policy.Enabled {
+		return nil
+	}
+	if availability := workerprocess.Availability(); !availability.Available {
+		return fmt.Errorf("compute worker is paused because OS resource enforcement is unavailable: %s", availability.Note)
+	}
+
+	snapshot, err := resources.Collect(ctx)
+	if err != nil {
+		return fmt.Errorf("inspect worker capacity: %w", err)
+	}
+	if err := workload.ValidatePolicy(policy, snapshot.CPU.LogicalProcessors, snapshot.Memory.AvailableBytes); err != nil {
+		return fmt.Errorf("worker capacity no longer meets its contribution policy: %w", err)
+	}
+
+	claimBody, err := json.Marshal(workload.ClaimRequest{
+		CPUWorkers: policy.CPUWorkers,
+		MemoryLimitBytes: policy.MemoryLimitBytes,
+	})
+	if err != nil {
+		return err
+	}
+	response, err := controller.request(ctx, http.MethodPost, "/v1/controller/tasks/claim", claimBody)
+	if err != nil {
+		return fmt.Errorf("claim workload from controller: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		return ErrControllerRejected
+	}
+	if response.StatusCode != http.StatusOK {
+		detail, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
+		return fmt.Errorf("controller rejected workload claim (%s): %s", response.Status, strings.TrimSpace(string(detail)))
+	}
+	var claim struct {
+		Task *workload.Task `json:"task"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 32<<10)).Decode(&claim); err != nil {
+		return errors.New("controller returned an invalid workload claim")
+	}
+	if claim.Task == nil {
+		return nil
+	}
+
+	result, runErr := workerprocess.Execute(ctx, *claim.Task, policy)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	completion := workload.Completion{Result: result}
+	if runErr != nil {
+		completion.Error = runErr.Error()
+	}
+	completionBody, err := json.Marshal(completion)
+	if err != nil {
+		return err
+	}
+	completePath := "/v1/controller/tasks/" + url.PathEscape(claim.Task.ID) + "/complete"
+	completeResponse, err := controller.request(ctx, http.MethodPost, completePath, completionBody)
+	if err != nil {
+		return fmt.Errorf("report workload completion: %w", err)
+	}
+	defer completeResponse.Body.Close()
+	if completeResponse.StatusCode == http.StatusUnauthorized || completeResponse.StatusCode == http.StatusForbidden {
+		return ErrControllerRejected
+	}
+	if completeResponse.StatusCode != http.StatusNoContent {
+		detail, _ := io.ReadAll(io.LimitReader(completeResponse.Body, 2048))
+		return fmt.Errorf("controller rejected workload completion (%s): %s", completeResponse.Status, strings.TrimSpace(string(detail)))
+	}
+	return nil
+}
+
+
+func RunControllerWorkerOnce(ctx context.Context, authority *pairing.Authority) error {
+	if authority == nil {
+		return errors.New("controller cluster authority is unavailable")
+	}
+	policy, configured := authority.ControllerComputePolicyState()
+	if !configured || !policy.Enabled {
+		return nil
+	}
+	if availability := workerprocess.Availability(); !availability.Available {
+		return fmt.Errorf("controller worker is paused because OS resource enforcement is unavailable: %s", availability.Note)
+	}
+	snapshot, err := resources.Collect(ctx)
+	if err != nil {
+		return fmt.Errorf("inspect controller worker capacity: %w", err)
+	}
+	if err := workload.ValidatePolicy(policy, snapshot.CPU.LogicalProcessors, snapshot.Memory.AvailableBytes); err != nil {
+		return fmt.Errorf("controller capacity no longer meets its compute policy: %w", err)
+	}
+	task, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{
+		CPUWorkers: policy.CPUWorkers,
+		MemoryLimitBytes: policy.MemoryLimitBytes,
+	})
+	if err != nil || task == nil {
+		return err
+	}
+	result, runErr := workerprocess.Execute(ctx, *task, policy)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	completion := workload.Completion{Result: result}
+	if runErr != nil {
+		completion.Error = runErr.Error()
+	}
+	return authority.CompleteControllerWorkloadTask(task.ID, completion)
 }
 
 func ReportResourcesToController(ctx context.Context) error {
