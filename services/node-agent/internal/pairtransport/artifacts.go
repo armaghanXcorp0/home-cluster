@@ -177,3 +177,34 @@ func validArtifactID(id string) bool {
 	decoded, err := hex.DecodeString(id)
 	return err == nil && len(decoded) == 32
 }
+
+
+// ListControllerArtifacts returns the manifests visible to this paired member
+// on the pinned controller. The controller never returns incomplete artifacts.
+func ListControllerArtifacts(ctx context.Context) ([]artifactstore.Manifest, error) {
+	client, err := newControllerMemberClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer client.close()
+	response, err := client.request(ctx, http.MethodGet, "/v1/controller/artifacts", nil)
+	if err != nil {
+		return nil, fmt.Errorf("list controller artifacts: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("controller rejected artifact listing (%s)", response.Status)
+	}
+	var result struct {
+		Artifacts []artifactstore.Manifest `json:"artifacts"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result); err != nil {
+		return nil, errors.New("controller returned an invalid artifact list")
+	}
+	for _, manifest := range result.Artifacts {
+		if !manifest.Complete || !validArtifactID(manifest.SHA256) {
+			return nil, errors.New("controller artifact list contains an incomplete or invalid artifact")
+		}
+	}
+	return result.Artifacts, nil
+}
