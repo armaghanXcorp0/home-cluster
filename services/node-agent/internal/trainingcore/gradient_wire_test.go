@@ -73,7 +73,7 @@ func TestGradientBinaryRejectsNonFiniteTensorValues(t *testing.T) {
 	}
 }
 
-	header = append(header[:len(header)-1], []byte(",\"UnknownHeader\":true}")...)
+func TestGradientBinaryRejectsUnknownHeaderFields(t *testing.T) {
 	gradient := sampleWireGradient(t)
 	header, err := json.Marshal(gradientWireHeader{
 		Version:             GradientWireVersion,
@@ -90,7 +90,7 @@ func TestGradientBinaryRejectsNonFiniteTensorValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	header = append(header[:len(header)-1], []byte(\`,\"UnknownHeader\":true}\`)...)
+	header = append(header[:len(header)-1], []byte(",\"UnknownHeader\":true}")...)
 	encoded := make([]byte, 8+len(header)+gradientTensorBytes)
 	copy(encoded[:4], GradientWireMagic)
 	binary.LittleEndian.PutUint32(encoded[4:8], uint32(len(header)))
