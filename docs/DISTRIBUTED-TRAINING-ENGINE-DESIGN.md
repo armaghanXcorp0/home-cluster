@@ -1,6 +1,6 @@
 # Distributed LLM Training Engine — Architecture Decision
 
-**Status:** A bounded local training-runtime probe, verified artifact transport, tiny CPU language-model numerical reference, and bounded checkpoint codec are included in the current feature PR. No network-distributed trainer, secure gradient relay, automatic committed-step checkpoint/recovery, PyTorch training runner, model/tensor parallelism, or GPU execution backend is shipped.
+**Status:** An experimental network-distributed CPU training step is implemented for the tiny Go byte-level reference model. It uses the existing mTLS worker task channel, local CPU parallelism, controller-side gradient verification/aggregation, a global SGD update, persisted training-run state and a verified checkpoint artifact for every committed step. The desktop queues one step at a time. No Transformer/PyTorch runner, GPU executor, model/tensor parallelism, or physical multi-computer acceptance is shipped.
 
 ## Goal
 
