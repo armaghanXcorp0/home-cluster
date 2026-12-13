@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 )
@@ -43,17 +44,18 @@ func validateTinyByteLMGradientPayload(raw []byte) error {
 	return nil
 }
 
-func estimateTinyByteLMGradientMemory(raw []byte) (uint64, error) {
+func estimateTinyByteLMGradientMemory(raw []byte, workers int) (uint64, error) {
 	if err := validateTinyByteLMGradientPayload(raw); err != nil { return 0, err }
-	// Model + three gradient tensors + logits/probabilities and bounded runtime.
-	return 3<<20, nil
+	if workers < 1 || workers > trainingcore.MaxWorldSize { return 0, errors.New("local CPU worker count is invalid") }
+	// Fixed model/runtime overhead plus three gradient tensors per local thread.
+	return (8 << 20) + uint64(workers)*(256 << 10), nil
 }
 
-func executeTinyByteLMGradient(ctx context.Context, raw []byte) (json.RawMessage, error) {
+func executeTinyByteLMGradient(ctx context.Context, raw []byte, workers int) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil { return nil, err }
 	var p TinyByteLMGradientPayload
 	if err := json.Unmarshal(raw, &p); err != nil { return nil, errors.New("tiny byte LM gradient payload is invalid") }
-	gradient, err := trainingcore.ComputeGradient(p.RunID, p.Step, p.Rank, p.Model, p.Tokens)
+	gradient, err := trainingcore.ComputeGradientWithWorkers(p.RunID, p.Step, p.Rank, p.Model, p.Tokens, workers)
 	if err != nil { return nil, err }
 	if err := ctx.Err(); err != nil { return nil, err }
 	return json.Marshal(TinyByteLMGradientResult{Gradient: gradient})
@@ -69,10 +71,28 @@ func verifyTinyByteLMGradient(payload, result []byte) error {
 	if err := d.Decode(&struct{}{}); err != io.EOF { return errors.New("tiny byte LM gradient result must contain one JSON object") }
 	want, err := trainingcore.ComputeGradient(p.RunID, p.Step, p.Rank, p.Model, p.Tokens)
 	if err != nil { return err }
-	a, err := json.Marshal(got.Gradient); if err != nil { return err }
-	b, err := json.Marshal(want); if err != nil { return err }
-	if !bytes.Equal(a,b) { return errors.New("worker gradient failed deterministic controller verification") }
+	if !gradientsEquivalent(got.Gradient,want) { return errors.New("worker gradient failed deterministic controller verification") }
 	return nil
+}
+
+func gradientsEquivalent(got, want trainingcore.Gradient) bool {
+	if got.RunID != want.RunID || got.Step != want.Step || got.ModelSHA256 != want.ModelSHA256 ||
+		got.Rank != want.Rank || got.SampleCount != want.SampleCount {
+		return false
+	}
+	closeFloat := func(a,b float64) bool {
+		return !math.IsNaN(a) && !math.IsInf(a,0) && math.Abs(a-b) <= 1e-10*math.Max(1,math.Max(math.Abs(a),math.Abs(b)))
+	}
+	if !closeFloat(got.Loss,want.Loss) { return false }
+	tensorsGot := [][]float64{got.Embedding,got.OutputWeight,got.OutputBias}
+	tensorsWant := [][]float64{want.Embedding,want.OutputWeight,want.OutputBias}
+	for i := range tensorsGot {
+		if len(tensorsGot[i]) != len(tensorsWant[i]) { return false }
+		for j := range tensorsGot[i] {
+			if !closeFloat(tensorsGot[i][j],tensorsWant[i][j]) { return false }
+		}
+	}
+	return true
 }
 
 func NewTinyByteLMGradientBatch(runID string, step uint64, model trainingcore.Model, tokens []byte, worldSize int, now time.Time) ([]Task, error) {
