@@ -1,6 +1,6 @@
 # Distributed LLM Training Engine — Architecture Decision
 
-**Status:** Proposed architecture; no training engine is shipped yet.
+**Status:** The T0 capability probe is present on a separate open PR. A T1 deterministic CPU reference model and in-process data-parallel gradient proof are present on an open feature branch. No network-distributed trainer, mTLS gradient relay, persistent training checkpoint/recovery, PyTorch training runner, or GPU backend is shipped.
 
 ## Goal
 
@@ -13,6 +13,8 @@ The first actual model-training milestone should prove correct distributed gradi
 Use PyTorch as the first framework adapter rather than implementing automatic differentiation, tensor kernels, optimizers and model formats inside the Go agent. The agent remains the controller, authenticated transport, scheduler and operating-system process supervisor. A fixed, versioned training runner handles the model and optimizer; it does not execute arbitrary uploaded Python.
 
 PyTorch `DistributedDataParallel` is a data-parallel approach: each rank holds a model replica, and gradients are synchronized. It does not automatically split the input batch; the application must partition its dataset (for example with a distributed sampler). This is suitable for an initial small-model experiment only when the full model and optimizer state fit on every participating node. It is not model/tensor parallelism and does not combine RAM.
+
+The Go tiny byte-level model added as a first reference is not the production training framework. It establishes the expected sharding, sample-weighted gradient aggregation and numerical-equivalence contract before the fixed PyTorch runner and secure network relay are implemented.
 
 PyTorch lists Gloo as a CPU-capable backend and NCCL as a CUDA backend. Its distributed package documentation says Linux support is stable while Windows support is prototype. Therefore:
 - First qualification target: Linux CPU training with Gloo semantics.
@@ -60,7 +62,7 @@ Reference: [PyTorch Distributed Checkpoint](https://docs.pytorch.org/docs/stable
 | Step | Deliverable | Required evidence |
 |---|---|---|
 | T0 | Training runtime capability probe | Per-node Python/framework version, CPU/GPU backend, distributed backend, memory estimate and clear unsupported reason; no automatic assumptions |
-| T1 | Fixed tiny language model runner | Reproducible tokenizer/model config; single-node CPU loss decreases on a small public/synthetic corpus |
+| T1 | Tiny byte-level neural language-model CPU reference | In-process one-rank vs four-rank gradient updates match within tolerance and loss decreases on a tiny corpus; explicitly not a Transformer or separate-node run |
 | T2 | Secure training-run protocol | mTLS enrollment, rank assignment, immutable run spec, worker lease, cancellation and versioned step state |
 | T3 | Gradient relay and optimizer coordinator | Two CPU nodes produce the same update as a serial reference within declared floating-point tolerance; malformed/duplicate/stale gradients rejected |
 | T4 | Checkpoint + resume | Kill a worker/controller between steps, restart from last committed checkpoint, verify model/optimizer/step/data cursor and loss continuity |
