@@ -53,6 +53,20 @@ type WorkloadTask = {
   result?: { size: number; row_start: number; row_end: number; sha256: string; operations: number; verified: boolean };
   error?: string;
 };
+type TrainingRun = {
+  run_id: string;
+  status: string;
+  world_size: number;
+  next_step: number;
+  completed_steps: number;
+  model_sha256: string;
+  dataset_sha256: string;
+  last_loss?: number;
+  last_gradient_norm?: number;
+  current_batch_id?: string;
+  last_error?: string;
+  updated_at_utc: string;
+};
 type TrainingRuntimeDevice = {
   name: string;
   backend: string;
@@ -170,6 +184,8 @@ function App() {
   const [trainingText, setTrainingText] = useState("hello homecluster. this is a tiny byte-level language model training test.");
   const [trainingWorldSize, setTrainingWorldSize] = useState(2);
   const [trainingRunId, setTrainingRunId] = useState("homecluster-demo-run");
+  const [trainingRuns, setTrainingRuns] = useState<TrainingRun[]>([]);
+  const [trainingRunsError, setTrainingRunsError] = useState("");
   const [trainingRuntime, setTrainingRuntime] = useState<TrainingRuntime | null>(null);
   const [trainingRuntimeLoading, setTrainingRuntimeLoading] = useState(false);
   const [trainingRuntimeError, setTrainingRuntimeError] = useState("");
@@ -183,6 +199,20 @@ function App() {
   const [artifactKind, setArtifactKind] = useState<ArtifactKind>("dataset");
   const [artifactVisibility, setArtifactVisibility] = useState<ArtifactVisibility>("cluster");
   const [artifactProgress, setArtifactProgress] = useState<ArtifactProgress | null>(null);
+
+  const refreshTrainingRuns = useCallback(async () => {
+    if (agentState !== "connected") {
+      setTrainingRuns([]);
+      return;
+    }
+    try {
+      const result = await invoke<{ runs: TrainingRun[] }>("list_tiny_lm_training_runs");
+      setTrainingRuns(result.runs || []);
+      setTrainingRunsError("");
+    } catch (error) {
+      setTrainingRunsError(typeof error === "string" ? error : "Could not load training runs.");
+    }
+  }, [agentState]);
 
   const refreshTrainingRuntime = useCallback(async () => {
     if (agentState !== "connected") {
@@ -396,13 +426,16 @@ function App() {
     if (screen !== "workloads") return;
     void refreshWorkloads();
     void refreshTrainingRuntime();
+    void refreshTrainingRuns();
     const queueTimer = window.setInterval(() => void refreshWorkloads(), 3000);
+    const trainingTimer = window.setInterval(() => void refreshTrainingRuns(), 3000);
     const runtimeTimer = window.setInterval(() => void refreshTrainingRuntime(), 60000);
     return () => {
       window.clearInterval(queueTimer);
+      window.clearInterval(trainingTimer);
       window.clearInterval(runtimeTimer);
     };
-  }, [screen, agentState, clusterState?.configured, refreshTrainingRuntime]);
+  }, [screen, agentState, clusterState?.configured, refreshTrainingRuntime, refreshTrainingRuns]);
 
   const checkAgent = async () => {
     setAgentState("checking");
@@ -671,12 +704,11 @@ function App() {
     try {
       await invoke("create_tiny_lm_training_step", {
         runId: trainingRunId,
-        step: 0,
         seed: matrixSeed,
         worldSize: trainingWorldSize,
         text: trainingText,
       });
-      await refreshWorkloads();
+      await Promise.all([refreshWorkloads(), refreshTrainingRuns()]);
     } catch (error) {
       setWorkloadError(typeof error === "string" ? error : "Could not submit the tiny language-model training step.");
     } finally {
@@ -1308,6 +1340,30 @@ function App() {
                 </>
               ) : (
                 <p className="member-empty">Training runtime has not been checked yet.</p>
+              )}
+            </section>
+            <section className="panel workload-queue-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">PERSISTENT TRAINING RUNS</div><h2>Model training progress</h2></div>
+                <button className="button button--secondary device-action-button" disabled={workloadBusy} onClick={() => void refreshTrainingRuns()}>Refresh runs</button>
+              </div>
+              {trainingRunsError && <p className="resource-inline-error">{trainingRunsError}</p>}
+              {trainingRuns.length === 0 ? (
+                <p className="member-empty">No training runs yet. Start a run below.</p>
+              ) : (
+                <div className="workload-task-list">
+                  {trainingRuns.map((run) => (
+                    <article className="workload-task-row" key={run.run_id}>
+                      <div className="workload-task-main">
+                        <strong>{run.run_id}</strong>
+                        <span>{run.status.toUpperCase()} · {run.completed_steps} committed steps · next step {run.next_step} · {run.world_size} worker shards</span>
+                        <small>Model {run.model_sha256.slice(0, 16)}… · Updated {new Date(run.updated_at_utc).toLocaleString()}</small>
+                        {typeof run.last_loss === "number" && <small>Last loss {run.last_loss.toFixed(5)} · gradient norm {Number(run.last_gradient_norm || 0).toFixed(5)}</small>}
+                        {run.last_error && <small className="resource-inline-error">{run.last_error}</small>}
+                      </div>
+                    </article>
+                  ))}
+                </div>
               )}
             </section>
             <section className="panel workload-create-panel">
