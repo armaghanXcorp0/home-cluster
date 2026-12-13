@@ -159,7 +159,7 @@ func parseNvidiaMiB(raw string) (uint64, bool) {
 func parseGPUPercent(raw string) (float64, bool) {
 	raw = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), "%"))
 	value, err := strconv.ParseFloat(raw, 64)
-	if err != nil || value < 0 || value > 100 {
+	if err != nil || !(value >= 0 && value <= 100) {
 		return 0, false
 	}
 	return value, true
@@ -168,7 +168,7 @@ func parseGPUPercent(raw string) (float64, bool) {
 func parseGPUTemperature(raw string) (float64, bool) {
 	raw = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), "C"))
 	value, err := strconv.ParseFloat(raw, 64)
-	if err != nil || value < -40 || value > 150 {
+	if err != nil || !(value >= -40 && value <= 150) {
 		return 0, false
 	}
 	return value, true
