@@ -261,9 +261,37 @@ func RunWorkerOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !isMember || !policy.Enabled {
+	if !isMember {
 		return nil
 	}
+	controller, err := newControllerMemberClient(ctx)
+	if err != nil {
+		return err
+	}
+	defer controller.close()
+
+	// The controller records the opt-in policy itself. It does not trust a
+	// member merely because that member possesses an otherwise valid mTLS cert.
+	policyBody, err := json.Marshal(policy)
+	if err != nil {
+		return err
+	}
+	policyResponse, err := controller.request(ctx, http.MethodPut, "/v1/controller/compute/policy", policyBody)
+	if err != nil {
+		return fmt.Errorf("synchronize compute contribution policy: %w", err)
+	}
+	defer policyResponse.Body.Close()
+	if policyResponse.StatusCode == http.StatusUnauthorized || policyResponse.StatusCode == http.StatusForbidden {
+		return ErrControllerRejected
+	}
+	if policyResponse.StatusCode != http.StatusNoContent {
+		detail, _ := io.ReadAll(io.LimitReader(policyResponse.Body, 2048))
+		return fmt.Errorf("controller rejected compute policy (%s): %s", policyResponse.Status, strings.TrimSpace(string(detail)))
+	}
+	if !policy.Enabled {
+		return nil
+	}
+
 	snapshot, err := resources.Collect(ctx)
 	if err != nil {
 		return fmt.Errorf("inspect worker capacity: %w", err)
@@ -271,11 +299,6 @@ func RunWorkerOnce(ctx context.Context) error {
 	if err := workload.ValidatePolicy(policy, snapshot.CPU.LogicalProcessors, snapshot.Memory.AvailableBytes); err != nil {
 		return fmt.Errorf("worker capacity no longer meets its contribution policy: %w", err)
 	}
-	controller, err := newControllerMemberClient(ctx)
- 	if err != nil {
-		return err
-	}
-	defer controller.close()
 
 	claimBody, err := json.Marshal(workload.ClaimRequest{
 		CPUWorkers: policy.CPUWorkers,
