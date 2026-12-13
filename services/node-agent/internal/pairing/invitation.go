@@ -20,6 +20,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workerprocess"
 )
 
 const (
@@ -150,6 +151,7 @@ type Authority struct {
 	controllerComputePolicySet bool
 	trainingRuns map[string]TrainingRun
 	checkpointSaver func(TrainingRun) (string, error)
+	controllerWorkerAvailable func() bool
 	statePath      string
 	now            func() time.Time
 }
@@ -184,6 +186,7 @@ func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
 		computePolicies: make(map[string]workload.Policy),
 		trainingRuns: make(map[string]TrainingRun),
 		checkpointSaver: saveTrainingRunCheckpoint,
+		controllerWorkerAvailable: func() bool { return workerprocess.Availability().Available },
 		now:            time.Now,
 	}
 }
