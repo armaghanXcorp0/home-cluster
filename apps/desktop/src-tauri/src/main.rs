@@ -279,6 +279,7 @@ fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<V
     let allowed = path == "/v1/compute/policy"
         || path == "/v1/training/runtime"
         || path == "/v1/training/steps"
+        || path == "/v1/training/runs"
         || path == "/v1/tasks"
         || path.strip_prefix("/v1/tasks/").map(|tail| {
             let parts: Vec<&str> = tail.split('/').collect();
@@ -606,7 +607,12 @@ fn list_workload_tasks() -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn create_tiny_lm_training_step(run_id: String, step: u64, seed: i64, world_size: usize, text: String) -> Result<Value, String> {
+fn list_tiny_lm_training_runs() -> Result<Value, String> {
+    workload_request(Method::GET, "/v1/training/runs", None)
+}
+
+#[tauri::command]
+fn create_tiny_lm_training_step(run_id: String, seed: i64, world_size: usize, text: String) -> Result<Value, String> {
     if text.len() < 2 || text.len() > 16384 {
         return Err("Training text must contain between 2 and 16,384 UTF-8 bytes.".to_string());
     }
@@ -615,7 +621,6 @@ fn create_tiny_lm_training_step(run_id: String, step: u64, seed: i64, world_size
         "/v1/training/steps",
         Some(serde_json::json!({
             "run_id": run_id,
-            "step": step,
             "seed": seed,
             "world_size": world_size,
             "text": text,
@@ -973,6 +978,7 @@ fn main() {
             list_workload_tasks,
             create_matrix_workload,
             create_tiny_lm_training_step,
+            list_tiny_lm_training_runs,
             cancel_workload_task,
             pick_artifact_file,
             stage_artifact_file,
