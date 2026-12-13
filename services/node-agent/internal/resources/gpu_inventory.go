@@ -13,7 +13,7 @@ func collectNvidiaGPUs(ctx context.Context) ([]GPUDevice, error) {
 	commandCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(commandCtx, "nvidia-smi",
-		"--query-gpu=name,pci.bus_id,memory.total,driver_version",
+		"--query-gpu=name,pci.bus_id,memory.total,memory.used,driver_version,utilization.gpu,temperature.gpu",
 		"--format=csv,noheader,nounits").Output()
 	if err != nil {
 		if ctx.Err() != nil { return nil, ctx.Err() }
