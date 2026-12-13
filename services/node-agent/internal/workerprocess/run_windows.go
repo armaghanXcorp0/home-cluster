@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"runtime"
 	"syscall"
@@ -128,7 +127,18 @@ func runWorkerCommand(ctx context.Context, executable, _ string, input []byte, p
 	if err := command.Start(); err != nil {
 		return nil, fmt.Errorf("start isolated worker process: %w", err)
 	}
-	assigned, _, assignErr := procAssignProcessToJobObject.Call(job, command.Process.Handle())
+	processHandle, openErr := syscall.OpenProcess(
+		0x0001|0x0100|0x0400, // PROCESS_TERMINATE | PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION
+		false,
+		uint32(command.Process.Pid),
+	)
+	if openErr != nil {
+		_ = command.Process.Kill()
+		_ = command.Wait()
+		return nil, fmt.Errorf("open isolated worker process for Job Object assignment: %w", openErr)
+	}
+	defer syscall.CloseHandle(processHandle)
+	assigned, _, assignErr := procAssignProcessToJobObject.Call(job, uintptr(processHandle))
 	if assigned == 0 {
 		_ = command.Process.Kill()
 		_ = command.Wait()
