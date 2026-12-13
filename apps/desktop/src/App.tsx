@@ -167,6 +167,9 @@ function App() {
   const [workloadError, setWorkloadError] = useState("");
   const [matrixSize, setMatrixSize] = useState(32);
   const [matrixSeed, setMatrixSeed] = useState(42);
+  const [trainingText, setTrainingText] = useState("hello homecluster. this is a tiny byte-level language model training test.");
+  const [trainingWorldSize, setTrainingWorldSize] = useState(2);
+  const [trainingRunId, setTrainingRunId] = useState("homecluster-demo-run");
   const [trainingRuntime, setTrainingRuntime] = useState<TrainingRuntime | null>(null);
   const [trainingRuntimeLoading, setTrainingRuntimeLoading] = useState(false);
   const [trainingRuntimeError, setTrainingRuntimeError] = useState("");
@@ -657,6 +660,25 @@ function App() {
       await refreshWorkloads();
     } catch (error) {
       setWorkloadError(typeof error === "string" ? error : "Could not add the matrix benchmark to the queue.");
+    } finally {
+      setWorkloadBusy(false);
+    }
+  };
+
+  const createTinyLMTrainingStep = async () => {
+    setWorkloadBusy(true);
+    setWorkloadError("");
+    try {
+      await invoke("create_tiny_lm_training_step", {
+        runId: trainingRunId,
+        step: 0,
+        seed: matrixSeed,
+        worldSize: trainingWorldSize,
+        text: trainingText,
+      });
+      await refreshWorkloads();
+    } catch (error) {
+      setWorkloadError(typeof error === "string" ? error : "Could not submit the tiny language-model training step.");
     } finally {
       setWorkloadBusy(false);
     }
@@ -1287,6 +1309,30 @@ function App() {
               ) : (
                 <p className="member-empty">Training runtime has not been checked yet.</p>
               )}
+            </section>
+            <section className="panel workload-create-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">EXPERIMENTAL CPU TRAINING</div><h2>Train tiny byte-level model</h2></div>
+                <span className="step-count">Gradient shards</span>
+              </div>
+              <label className="workload-form-field" htmlFor="training-run-id">
+                <span>Training run ID</span>
+                <input id="training-run-id" className="workload-input" value={trainingRunId} maxLength={128} onChange={(event) => setTrainingRunId(event.target.value)} />
+              </label>
+              <label className="workload-form-field" htmlFor="training-text">
+                <span>Training text (UTF-8 bytes)</span>
+                <textarea id="training-text" className="workload-input" rows={4} value={trainingText} onChange={(event) => setTrainingText(event.target.value.slice(0, 16384))} />
+                <small>{new TextEncoder().encode(trainingText).length} / 16,384 bytes. This is a tiny next-byte prediction reference, not a Transformer.</small>
+              </label>
+              <label className="workload-form-field" htmlFor="training-world-size">
+                <span>Worker shards</span>
+                <input id="training-world-size" className="workload-input" type="number" min={1} max={64} value={trainingWorldSize} onChange={(event) => setTrainingWorldSize(Math.max(1, Math.min(64, Number(event.target.value) || 1)))} />
+                <small>One gradient shard per worker. Each computer needs the same model replica.</small>
+              </label>
+              <div className="workload-action-row">
+                <button className="button button--primary" disabled={workloadBusy || trainingText.length < 2 || !trainingRunId.trim()} onClick={() => void createTinyLMTrainingStep()}>{workloadBusy ? "Submitting…" : "Queue training step"}</button>
+              </div>
+              <p className="resource-note">Experimental CPU-only reference. The cluster verifies each worker's gradient against the submitted model and data shard. A full multi-step optimizer coordinator, automatic checkpoint recovery, Transformer architecture and GPU execution are not yet included.</p>
             </section>
             <section className="panel workload-create-panel">
               <div className="panel-heading">
