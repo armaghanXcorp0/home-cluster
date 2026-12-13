@@ -452,7 +452,7 @@ func TestDisablingControllerComputePolicyCancelsRunningTask(t *testing.T) {
 	if err := authority.SetControllerComputePolicy(disabled); err != nil { t.Fatal(err) }
 	result, err := workload.Execute(context.Background(), *claimed, enabled)
 	if err != nil { t.Fatal(err) }
-	if err := authority.CompleteWorkloadTask(ControllerWorkerID, claimed.ID, workload.Completion{Result: result}); err != nil { t.Fatal(err) }
+	if err := authority.CompleteControllerWorkloadTask(claimed.ID, workload.Completion{Result: result}); err != nil { t.Fatal(err) }
 
 	var cancelled *workload.Task
 	for _, item := range authority.ListWorkloadTasks() {
