@@ -357,6 +357,40 @@ func RunWorkerOnce(ctx context.Context) error {
 	return nil
 }
 
+
+func RunControllerWorkerOnce(ctx context.Context, authority *pairing.Authority) error {
+	if authority == nil {
+		return errors.New("controller cluster authority is unavailable")
+	}
+	policy, configured := authority.ControllerComputePolicyState()
+	if !configured || !policy.Enabled {
+		return nil
+	}
+	snapshot, err := resources.Collect(ctx)
+	if err != nil {
+		return fmt.Errorf("inspect controller worker capacity: %w", err)
+	}
+	if err := workload.ValidatePolicy(policy, snapshot.CPU.LogicalProcessors, snapshot.Memory.AvailableBytes); err != nil {
+		return fmt.Errorf("controller capacity no longer meets its compute policy: %w", err)
+	}
+	task, err := authority.ClaimWorkloadTask(pairing.ControllerWorkerID, workload.ClaimRequest{
+		CPUWorkers: policy.CPUWorkers,
+		MemoryLimitBytes: policy.MemoryLimitBytes,
+	})
+	if err != nil || task == nil {
+		return err
+	}
+	result, runErr := workload.Execute(ctx, *task, policy)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	completion := workload.Completion{Result: result}
+	if runErr != nil {
+		completion.Error = runErr.Error()
+	}
+	return authority.CompleteWorkloadTask(pairing.ControllerWorkerID, task.ID, completion)
+}
+
 func ReportResourcesToController(ctx context.Context) error {
 	enabled, isMember, err := ResourceSharingState()
 	if err != nil { return err }
