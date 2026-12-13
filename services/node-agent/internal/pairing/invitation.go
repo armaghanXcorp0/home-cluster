@@ -933,12 +933,17 @@ func (a *Authority) SetMemberComputePolicy(deviceID string, policy workload.Poli
 	if _, exists := a.members[deviceID]; !exists || a.revoked[deviceID] {
 		return errors.New("device membership is not active")
 	}
+	previous, hadPrevious := a.computePolicies[deviceID]
+	if hadPrevious && previous.Enabled == policy.Enabled &&
+		previous.CPUWorkers == policy.CPUWorkers &&
+		previous.MemoryLimitBytes == policy.MemoryLimitBytes {
+		return nil
+	}
 	if policy.UpdatedAtUTC.IsZero() {
 		policy.UpdatedAtUTC = a.now().UTC()
 	} else {
 		policy.UpdatedAtUTC = policy.UpdatedAtUTC.UTC()
 	}
-	previous, hadPrevious := a.computePolicies[deviceID]
 	previousTasks := make(map[string]workload.Task)
 	a.computePolicies[deviceID] = policy
 	if !policy.Enabled {
