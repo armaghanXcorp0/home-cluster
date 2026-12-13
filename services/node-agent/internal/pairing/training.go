@@ -94,6 +94,32 @@ func saveTrainingRunCheckpoint(run TrainingRun) (string, error) {
 	return manifest.SHA256,nil
 }
 
+func snapshotTrainingBatchTasks(tasks map[string]workload.Task, batchID string) map[string]workload.Task {
+	if batchID == "" { return nil }
+	snapshot := make(map[string]workload.Task)
+	for id, task := range tasks {
+		if task.BatchID != batchID { continue }
+		task.Payload = append(json.RawMessage(nil), task.Payload...)
+		task.Result = append(json.RawMessage(nil), task.Result...)
+		snapshot[id] = task
+	}
+	return snapshot
+}
+
+func restoreTrainingBatchTasks(tasks map[string]workload.Task, batchID string, snapshot map[string]workload.Task) {
+	if batchID == "" || snapshot == nil { return }
+	for id, task := range tasks {
+		if task.BatchID == batchID {
+			if _, exists := snapshot[id]; !exists { delete(tasks,id) }
+		}
+	}
+	for id, task := range snapshot {
+		task.Payload = append(json.RawMessage(nil), task.Payload...)
+		task.Result = append(json.RawMessage(nil), task.Result...)
+		tasks[id] = task
+	}
+}
+
 // deleteTrainingRunCheckpoint removes an obsolete or uncommitted checkpoint
 // only after the authority state has been durably saved or safely rolled back.
 func deleteTrainingRunCheckpoint(sha string) {
