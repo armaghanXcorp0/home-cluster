@@ -49,6 +49,16 @@ func TestMergeNvidiaInventoryPrefersNvidiaSMIEnrichment(t *testing.T) {
 	for _, device := range got { if device.Vendor == "NVIDIA" && device.Name != "GeForce RTX" { t.Fatalf("base NVIDIA result was not replaced: %+v", device) } }
 }
 
+func TestValidateSnapshotRejectsInvalidGPUMetrics(t *testing.T) {
+	base := Snapshot{CollectedAtUTC:time.Now().UTC(), CPU:CPUStats{UtilizationPercent:12, LogicalProcessors:4}, Memory:MemoryStats{TotalBytes:100, AvailableBytes:40, UsedBytes:60, UsedPercent:60}}
+	badUtil := 101.0
+	base.GPUs = []GPUDevice{{Name:"GPU", Vendor:"NVIDIA", VRAMTotalBytes:1024, UtilizationPercent:&badUtil, DetectionSource:"nvidia-smi"}}
+	if err := ValidateSnapshotValues(base); err == nil { t.Fatal("GPU utilization above 100 percent must be rejected") }
+	badTemp := 151.0
+	base.GPUs = []GPUDevice{{Name:"GPU", Vendor:"NVIDIA", VRAMTotalBytes:1024, TemperatureCelsius:&badTemp, DetectionSource:"nvidia-smi"}}
+	if err := ValidateSnapshotValues(base); err == nil { t.Fatal("unreasonable GPU temperature must be rejected") }
+}
+
 func TestValidateSnapshotGPUFields(t *testing.T) {
 	base := Snapshot{CollectedAtUTC:time.Now().UTC(), CPU:CPUStats{UtilizationPercent:12, LogicalProcessors:4}, Memory:MemoryStats{TotalBytes:100, AvailableBytes:40, UsedBytes:60, UsedPercent:60}}
 	valid := base
