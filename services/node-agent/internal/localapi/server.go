@@ -25,6 +25,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/storage"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workerprocess"
 )
 
 const (
@@ -383,6 +384,7 @@ func (s *Server) handleComputePolicy(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "could not inspect local compute capacity", http.StatusServiceUnavailable)
 			return
 		}
+		limitAvailability := workerprocess.Availability()
 		writeJSON(w, map[string]any{
 			"is_member": isMember,
 			"is_controller": isController,
@@ -390,7 +392,10 @@ func (s *Server) handleComputePolicy(w http.ResponseWriter, r *http.Request) {
 			"logical_processors": snapshot.CPU.LogicalProcessors,
 			"available_memory_bytes": snapshot.Memory.AvailableBytes,
 			"minimum_memory_bytes": workload.MinimumMemory,
-			"memory_limit_is_advisory": true,
+			"memory_limit_is_advisory": !limitAvailability.Available,
+			"hard_resource_limits_available": limitAvailability.Available,
+			"resource_limit_backend": limitAvailability.Backend,
+			"resource_limit_note": limitAvailability.Note,
 		})
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 2<<10)
@@ -444,7 +449,16 @@ func (s *Server) handleComputePolicy(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "compute policy was saved but could not be reloaded", http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, map[string]any{"is_member": isMember, "is_controller": isController, "policy": saved})
+		limitAvailability := workerprocess.Availability()
+		writeJSON(w, map[string]any{
+			"is_member": isMember,
+			"is_controller": isController,
+			"policy": saved,
+			"memory_limit_is_advisory": !limitAvailability.Available,
+			"hard_resource_limits_available": limitAvailability.Available,
+			"resource_limit_backend": limitAvailability.Backend,
+			"resource_limit_note": limitAvailability.Note,
+		})
 	default:
 		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
