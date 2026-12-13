@@ -12,9 +12,9 @@ The Linux DEB and Windows MSI installers package the matching native node agent.
 
 The Resources screen displays real local CPU, memory and system-volume measurements. Linux also reports cumulative network byte counters; Windows currently marks network counters unavailable. A joined computer may explicitly opt in to share resource snapshots with the cluster owner. This setting is off by default on every joining computer. Opted-in reports are sent every 30 seconds over the member's TLS client-certificate connection and are shown separately per computer in the controller's Resources screen. They are not combined, pooled or treated as reserved compute capacity.
 
-The telemetry changes are in the current feature branch and their latest CI run is being checked. Do not consider this branch build-verified until the current Linux and Windows tests and installer jobs complete successfully.
+The foundation branch passed the 8 December 2026 automated Linux and Windows agent, frontend, DEB and MSI CI jobs. The audit-fix branch adds membership recovery, voluntary leave, frontend helper tests and dependency lockfile generation; it requires its own successful CI run before these changes are build-verified.
 
-Physical two-computer acceptance testing, real-device confirmation of Windows NTFS ACL behavior, sign-in startup behavior, and reconnect/firewall edge cases remain before calling the LAN milestone production-ready.
+Physical two-computer acceptance testing, real-device confirmation of Windows NTFS ACL behavior, sign-in startup behavior, and reconnect/firewall edge cases remain before calling the LAN milestone production-ready. A member can explicitly leave through an mTLS-authenticated controller revocation; an explicit pinned-controller rejection retires the matching protected local membership.
 
 Not implemented: shared storage/file transfer, CPU/GPU pooling, resource scheduling/enforcement, distributed workload execution, arbitrary remote shell, storage replication, and controller failover. No fake device metrics are displayed.
 
@@ -28,12 +28,16 @@ Not implemented: shared storage/file transfer, CPU/GPU pooling, resource schedul
 - `docs/LAN-PAIRING-QUICKSTART.md` — LAN discovery, invitation, approval and reconnect.
 - `docs/AGENT-SERVICE.md` — Bundled agent and optional service lifecycle.
 - `docs/DEVELOPMENT-SETUP.md` — Developer prerequisites.
+- docs/ARCHITECTURE-AS-BUILT.md — Implemented architecture and boundaries.
+- docs/DISTRIBUTED-COMPUTE-ROADMAP.md — Authenticated distributed workloads and LLM training roadmap.
+- docs/PHYSICAL-ACCEPTANCE-REPORT.md — Real-device test evidence template.
+- tests/ — Automated tests for pure frontend helpers.
 
 ## Build installers
 
 From the repository root:
 
-    npm install
+    npm ci
     npm run build:desktop:linux       # Linux .deb + bundled node agent
     npm run build:desktop:windows     # Windows .msi + bundled node agent
 
@@ -62,4 +66,4 @@ The local API binds only to `127.0.0.1:38291` and requires the generated per-use
 - CPU, RAM and GPU remain per-device; they are not transparently pooled.
 - Mark a feature complete only after builds and relevant physical Windows/Linux acceptance tests pass.
 
-Keep main clean; current development branch: `feat/phase-1-desktop-foundation`.
+Audit-fix work is developed on fix/foundation-audit-completion and proposed for review before merging into main. Physical acceptance and distributed compute remain gated by tests documented in docs/.
