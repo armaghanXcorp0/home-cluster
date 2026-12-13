@@ -12,6 +12,7 @@ import (
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
 
 func NewAuthorityFromPrivateKey(clusterID string, privateKey ed25519.PrivateKey) (*Authority, error) {
@@ -106,6 +107,28 @@ func (a *Authority) loadState() error {
 			return fmt.Errorf("member %q has invalid stored resource data: %w", id, err)
 		}
 		a.resourceSnapshots[id] = snapshot
+	}
+	for id, task := range state.WorkloadTasks {
+		if id == "" || task.ID != id {
+			return fmt.Errorf("workload record %q has a mismatched ID", id)
+		}
+		if task.Status != workload.StatusQueued && task.Status != workload.StatusRunning &&
+			task.Status != workload.StatusCompleted && task.Status != workload.StatusFailed &&
+			task.Status != workload.StatusCancelled && task.Status != workload.StatusCancelRequested {
+			return fmt.Errorf("workload %q has an invalid status", id)
+		}
+		if err := workload.ValidatePayload(task.Kind, task.Payload); err != nil {
+			return fmt.Errorf("workload %q has an invalid payload: %w", id, err)
+		}
+		if task.Status == workload.StatusRunning || task.Status == workload.StatusCancelRequested {
+			if _, exists := a.members[task.AssignedDeviceID]; !exists || a.revoked[task.AssignedDeviceID] {
+				task.Status = workload.StatusQueued
+				task.AssignedDeviceID = ""
+				task.LeaseExpiresAt = time.Time{}
+				task.UpdatedAtUTC = time.Now().UTC()
+			}
+		}
+		a.workloadTasks[id] = task
 	}
 	return nil
 }
