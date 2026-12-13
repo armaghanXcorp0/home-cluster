@@ -33,6 +33,13 @@ func TestParseNvidiaSMIOutputIncludesReliableVRAMAndDriver(t *testing.T) {
 	if device.TemperatureCelsius == nil || *device.TemperatureCelsius != 62 { t.Fatalf("GPU temperature was not parsed: %+v", device) }
 }
 
+func TestParseGPUPercentAndTemperatureRejectNonFiniteValues(t *testing.T) {
+	for _, raw := range []string{"NaN", "+Inf", "-Inf"} {
+		if _, ok := parseGPUPercent(raw); ok { t.Fatalf("GPU percentage %q must be rejected", raw) }
+		if _, ok := parseGPUTemperature(raw); ok { t.Fatalf("GPU temperature %q must be rejected", raw) }
+	}
+}
+
 func TestParseNvidiaSMIOutputOmitsUnavailableMetrics(t *testing.T) {
 	got := parseNvidiaSMIOutput("GeForce GTX 1080, 00000000:01:00.0, 8192, N/A, 555.42.02, N/A, N/A\n")
 	if len(got) != 1 { t.Fatalf("detected %d NVIDIA adapters, want 1", len(got)) }
