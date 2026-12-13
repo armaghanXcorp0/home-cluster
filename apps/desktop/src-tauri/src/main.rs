@@ -259,7 +259,12 @@ fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<V
     if !allowed {
         return Err("Invalid local workload request path.".to_string());
     }
-    let (client, token) = agent_client_with_timeout(Duration::from_secs(8))?;
+    let timeout = if path == "/v1/training/runtime" {
+        Duration::from_secs(25)
+    } else {
+        Duration::from_secs(8)
+    };
+    let (client, token) = agent_client_with_timeout(timeout)?;
     let mut request = client
         .request(method, format!("{AGENT_BASE_URL}{path}"))
         .bearer_auth(token);
