@@ -537,7 +537,12 @@ func CheckControllerConnection(ctx context.Context) (ControllerConnection, error
 			}
 			return result, nil
 		}
-		if errors.Is(checkErr, ErrControllerRejected) { return ControllerConnection{}, checkErr }
+		if errors.Is(checkErr, ErrControllerRejected) {
+			if forgetErr := forgetRevokedMembership(path, member); forgetErr != nil {
+				return ControllerConnection{}, fmt.Errorf("controller revoked this computer, but its saved membership could not be cleared: %w", forgetErr)
+			}
+			return ControllerConnection{}, ErrControllerRejected
+		}
 		lastErr = checkErr
 	}
 
@@ -565,7 +570,12 @@ func CheckControllerConnection(ctx context.Context) (ControllerConnection, error
 					}
 					return result, nil
 				}
-				if errors.Is(checkErr, ErrControllerRejected) { return ControllerConnection{}, checkErr }
+				if errors.Is(checkErr, ErrControllerRejected) {
+			if forgetErr := forgetRevokedMembership(path, member); forgetErr != nil {
+				return ControllerConnection{}, fmt.Errorf("controller revoked this computer, but its saved membership could not be cleared: %w", forgetErr)
+			}
+			return ControllerConnection{}, ErrControllerRejected
+		}
 				lastErr = checkErr
 			}
 		}
@@ -574,6 +584,85 @@ func CheckControllerConnection(ctx context.Context) (ControllerConnection, error
 	}
 	if lastErr == nil { lastErr = errors.New("no reachable controller endpoint for this cluster was found") }
 	return ControllerConnection{}, fmt.Errorf("controller connection check failed: %w", lastErr)
+}
+
+// forgetRevokedMembership removes only the exact protected membership that
+// the pinned cluster controller has rejected. A stale local identity must not
+// block the user from accepting a fresh invitation.
+func forgetRevokedMembership(path string, expected memberState) error {
+	memberStateMu.Lock()
+	defer memberStateMu.Unlock()
+
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) { return nil }
+		return err
+	}
+	if !info.Mode().IsRegular() { return errors.New("membership path is not a regular file") }
+	if err := securefile.CheckPrivateFile(path, info); err != nil { return err }
+
+	raw, err := os.ReadFile(path)
+	if err != nil { return err }
+	var current memberState
+	if err := json.Unmarshal(raw, &current); err != nil { return errors.New("saved membership file is invalid") }
+	if current.ClusterID != expected.ClusterID || current.DeviceID != expected.DeviceID {
+		return errors.New("membership identity changed; refusing to remove another cluster's credentials")
+	}
+	if len(current.PrivateKey) != ed25519.PrivateKeySize {
+		return errors.New("saved membership private key is invalid")
+	}
+	if err := os.Remove(path); err != nil { return fmt.Errorf("remove revoked membership: %w", err) }
+	if directory, openErr := os.Open(filepath.Dir(path)); openErr == nil {
+		_ = directory.Sync()
+		_ = directory.Close()
+	}
+	return nil
+}
+
+// LeaveCluster asks the pinned controller to revoke this member before local
+// membership credentials are removed. Network failure keeps local state intact.
+func LeaveCluster(ctx context.Context) error {
+	connection, err := CheckControllerConnection(ctx)
+	if err != nil { return err }
+
+	_, path, member, err := readMemberStateFile()
+	if err != nil { return err }
+	root, err := x509.ParseCertificate(member.AuthorityDER)
+	if err != nil { return errors.New("saved cluster authority certificate is invalid") }
+	authorityPublic, ok := root.PublicKey.(ed25519.PublicKey)
+	if !ok { return errors.New("saved cluster authority key is invalid") }
+	invitation := pairing.Invitation{Endpoint: connection.Endpoint, Port: member.ControllerPort, AuthorityKey: authorityPublic}
+	client, err := newPinnedClient(invitation, connection.Endpoint)
+	if err != nil { return err }
+	defer client.CloseIdleConnections()
+
+	leaf, err := x509.ParseCertificate(member.CertificateDER)
+	if err != nil { return errors.New("saved membership certificate is invalid") }
+	if len(member.PrivateKey) != ed25519.PrivateKeySize { return errors.New("saved device private key is invalid") }
+	client.Transport.(*http.Transport).TLSClientConfig.Certificates = []tls.Certificate{{
+		Certificate: [][]byte{member.CertificateDER, member.AuthorityDER},
+		PrivateKey: ed25519.PrivateKey(member.PrivateKey),
+		Leaf: leaf,
+	}}
+
+	target := url.URL{
+		Scheme: "https",
+		Host: net.JoinHostPort(connection.Endpoint, fmt.Sprint(member.ControllerPort)),
+		Path: "/v1/member/leave",
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), nil)
+	if err != nil { return err }
+	response, err := client.Do(request)
+	if err != nil { return fmt.Errorf("ask cluster controller to revoke this membership: %w", err) }
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		if forgetErr := forgetRevokedMembership(path, member); forgetErr != nil { return forgetErr }
+		return ErrControllerRejected
+	}
+	if response.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("cluster controller rejected the leave request (%s)", response.Status)
+	}
+	return forgetRevokedMembership(path, member)
 }
 
 func checkControllerAtEndpoint(ctx context.Context, member memberState, endpoint string) (ControllerConnection, error) {
