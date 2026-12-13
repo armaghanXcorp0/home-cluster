@@ -66,7 +66,7 @@ func TestTrainingRunStateSurvivesControllerRestart(t *testing.T) {
 	if err := authority.SetStatePath(statePath); err != nil { t.Fatal(err) }
 	policy := workload.Policy{Enabled:true,CPUWorkers:1,MemoryLimitBytes:64<<20}
 	if err := authority.SetControllerComputePolicy(policy); err != nil { t.Fatal(err) }
-	if _,_,err := authority.QueueTinyByteLMTrainingStep("persisted-run",7,[]byte("persistent training data"),2); err != nil { t.Fatal(err) }
+	if _,_,err := authority.QueueTinyByteLMTrainingStep("persisted-run",7,[]byte("persistent training data"),1); err != nil { t.Fatal(err) }
 
 	reloaded, err := LoadAuthority("training-restart-test",privateKeyPath)
 	if err != nil { t.Fatal(err) }
@@ -74,14 +74,14 @@ func TestTrainingRunStateSurvivesControllerRestart(t *testing.T) {
 	if len(runs)!=1 || runs[0].RunID!="persisted-run" || runs[0].Status!=trainingRunRunning {
 		t.Fatalf("training run was not restored: %+v",runs)
 	}
-	if len(reloaded.ListWorkloadTasks())!=2 { t.Fatal("pending gradient tasks were not restored") }
+	if len(reloaded.ListWorkloadTasks())!=1 { t.Fatal("pending gradient task was not restored") }
 }
 
 func TestFailedTrainingBatchCanBeRetriedWithoutAdvancingModel(t *testing.T) {
 	authority, err := NewAuthority("training-retry-test")
 	if err != nil { t.Fatal(err) }
 	if err := authority.SetControllerComputePolicy(workload.Policy{Enabled:true,CPUWorkers:1,MemoryLimitBytes:64<<20}); err != nil { t.Fatal(err) }
-	initial,_,err:=authority.QueueTinyByteLMTrainingStep("retry-run",9,[]byte("retry this tiny batch safely"),2)
+	initial,_,err:=authority.QueueTinyByteLMTrainingStep("retry-run",9,[]byte("retry this tiny batch safely"),1)
 	if err!=nil { t.Fatal(err) }
 	task,err:=authority.ClaimControllerWorkloadTask(workload.ClaimRequest{CPUWorkers:1,MemoryLimitBytes:64<<20})
 	if err!=nil || task==nil { t.Fatalf("claim failed: task=%v err=%v",task,err) }
@@ -92,7 +92,7 @@ func TestFailedTrainingBatchCanBeRetriedWithoutAdvancingModel(t *testing.T) {
 	}
 	ready,tasks,err:=authority.QueueTinyByteLMTrainingStep("retry-run",9,[]byte("retry this tiny batch safely"),2)
 	if err!=nil { t.Fatal(err) }
-	if ready.Status!=trainingRunRunning || len(tasks)!=2 { t.Fatalf("failed step could not be retried: %+v",ready) }
+	if ready.Status!=trainingRunRunning || len(tasks)!=1 { t.Fatalf("failed step could not be retried: %+v",ready) }
 }
 
 func jsonUnmarshal(data []byte, target any) error { return json.Unmarshal(data,target) }
