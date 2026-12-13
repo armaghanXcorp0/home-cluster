@@ -52,3 +52,13 @@ func TestWindowsJobObjectAcceptsCPUAndMemoryLimits(t *testing.T) {
 		t.Fatalf("could not apply Job Object CPU hard cap: %v", err)
 	}
 }
+
+func TestPlatformAvailabilityProbesJobObjectLimits(t *testing.T) {
+	availability := Availability()
+	if availability.Backend != "Windows Job Object" {
+		t.Fatalf("unexpected resource backend: %+v", availability)
+	}
+	if !availability.Available {
+		t.Fatalf("Windows runner should support Job Object CPU and memory limits: %s", availability.Note)
+	}
+}
