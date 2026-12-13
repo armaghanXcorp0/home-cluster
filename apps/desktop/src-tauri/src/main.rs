@@ -346,7 +346,7 @@ struct JoinRequest<'a> {
 }
 
 fn join_api_request(method: Method, path: &str, body: Option<&JoinRequest<'_>>) -> Result<Value, String> {
-    if path != "/v1/join" && path != "/v1/join/status" {
+    if path != "/v1/join" && path != "/v1/join/status" && path != "/v1/join/leave" {
         return Err("Invalid local join request path.".to_string());
     }
     let (client, token) = agent_client_with_timeout(Duration::from_secs(15))?;
@@ -390,6 +390,11 @@ fn join_cluster(invitation_json: String, device_name: String) -> Result<Value, S
 #[tauri::command]
 fn get_join_status() -> Result<Value, String> {
     join_api_request(Method::GET, "/v1/join/status", None)
+}
+
+#[tauri::command]
+fn leave_cluster() -> Result<Value, String> {
+    join_api_request(Method::POST, "/v1/join/leave", None)
 }
 
 #[tauri::command]
@@ -548,6 +553,7 @@ fn main() {
             revoke_pairing_device,
             join_cluster,
             get_join_status,
+            leave_cluster,
             discover_devices,
             get_controller_connection_status
         ])
