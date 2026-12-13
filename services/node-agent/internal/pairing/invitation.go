@@ -20,7 +20,6 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
-	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workerprocess"
 )
 
 const (
@@ -186,7 +185,7 @@ func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
 		computePolicies: make(map[string]workload.Policy),
 		trainingRuns: make(map[string]TrainingRun),
 		checkpointSaver: saveTrainingRunCheckpoint,
-		controllerWorkerAvailable: workerprocess.Availability().Available,
+		controllerWorkerAvailable: false,
 		now:            time.Now,
 	}
 }
