@@ -23,6 +23,7 @@ func TestValidatePayloadBoundsMatrixSizeAndSeed(t *testing.T) {
 		{"large", `{"size":129,"seed":1}`, false},
 		{"bad-seed", `{"size":8,"seed":1000000001}`, false},
 		{"missing", `{"size":8}`, true},
+		{"unknown-field", `{"size":8,"seed":1,"command":"echo bad"}`, false},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
