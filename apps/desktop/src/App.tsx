@@ -205,6 +205,7 @@ function App() {
   const refreshTrainingRuns = useCallback(async () => {
     if (agentState !== "connected") {
       setTrainingRuns([]);
+      setOnlineTrainingWorkers(0);
       return;
     }
     try {
@@ -213,6 +214,7 @@ function App() {
       setOnlineTrainingWorkers(result.online_opted_in_workers || 0);
       setTrainingRunsError("");
     } catch (error) {
+      setOnlineTrainingWorkers(0);
       setTrainingRunsError(typeof error === "string" ? error : "Could not load training runs.");
     }
   }, [agentState]);
