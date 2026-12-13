@@ -71,7 +71,7 @@ The current training branch also adds a first distributed CPU training path on t
 ### Run one global training step
 
 1. On the controller, enable **Use the controller computer as a worker** in **Resources**.
-2. On each additional computer, approve pairing and enable **Compute contribution**. Keep the HomeCluster agent running and make sure those devices show online.
+2. On each additional computer, approve pairing and enable **Compute contribution**. The member agent checks that Linux systemd/cgroup v2 or Windows Job Object limits are available before saving the opt-in; unsupported machines cannot contribute. Keep the HomeCluster agent running and make sure those devices show online.
 3. On the controller, open **Workloads** and inspect **Training runtime readiness**. This panel only detects installed local runtimes; it does not install PyTorch or enable GPU training.
 4. In **Model training progress**, check the number of online opted-in devices. Choose a **Worker shards** value no greater than that number. The controller enforces one rank per distinct computer.
 5. Enter a run ID and UTF-8 training text, then select **Queue training step**.
