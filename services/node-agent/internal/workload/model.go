@@ -137,7 +137,7 @@ func EstimatedMemoryBytes(task Task) (uint64, error) {
 		cells := uint64(input.Size) * uint64(input.Size)
 		// The runner stores one output matrix and accounts for bounded runtime
 		// overhead. Input matrices are generated on demand, not materialized.
-		return cells*8 + 8<<20, nil
+		return cells*8 + (8 << 20), nil
 	default:
 		return 0, errors.New("unsupported workload kind")
 	}
@@ -256,6 +256,41 @@ func executeMatrixMultiply(ctx context.Context, payload json.RawMessage, workers
 		return nil, err
 	}
 	return raw, nil
+}
+
+
+func VerifyResult(task Task, raw json.RawMessage) error {
+	if len(raw) == 0 || len(raw) > MaxResultBytes {
+		return errors.New("workload result is empty or too large")
+	}
+	if err := ValidatePayload(task.Kind, task.Payload); err != nil {
+		return err
+	}
+	if task.Kind != KindMatrixMultiply {
+		return errors.New("no verifier is available for this workload kind")
+	}
+	var received MatrixMultiplyResult
+	if err := json.Unmarshal(raw, &received); err != nil {
+		return errors.New("matrix workload result is invalid")
+	}
+	if !received.Verified || len(received.SHA256) != 64 {
+		return errors.New("matrix workload result is missing its output digest")
+	}
+	if _, err := hex.DecodeString(received.SHA256); err != nil {
+		return errors.New("matrix workload result digest is malformed")
+	}
+	expectedRaw, err := executeMatrixMultiply(context.Background(), task.Payload, 1)
+	if err != nil {
+		return fmt.Errorf("recompute expected matrix result: %w", err)
+	}
+	var expected MatrixMultiplyResult
+	if err := json.Unmarshal(expectedRaw, &expected); err != nil {
+		return errors.New("could not decode the controller verification result")
+	}
+	if received.Size != expected.Size || received.Operations != expected.Operations || received.SHA256 != expected.SHA256 {
+		return errors.New("worker output did not match the controller's deterministic verification")
+	}
+	return nil
 }
 
 func matrixValue(seed int64, row, col, stream int) float64 {
