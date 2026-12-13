@@ -28,7 +28,9 @@ Complete this report on real Pop!_OS laptops and the Windows computer. CI succes
 | Sign-in startup ON/OFF | Both settings work | | |
 | DHCP address change | Member rediscovers controller | | |
 | Firewall/client isolation | UI explains connection failure | | |
-| Resource readings | CPU/RAM/disk match OS tools | | |
+| Resource readings | CPU/RAM/disk match OS tools | |
+| NVIDIA GPU telemetry (when supported) | VRAM used/total, utilization and temperature match nvidia-smi; unavailable values remain unavailable | |
+| Unsupported GPU telemetry | No fabricated utilization, temperature or VRAM values are shown | | |
 | Resource opt-in/out | No reports while disabled | | |
 | Owner revokes member | Next operation rejects member; stale local state retires | | |
 | Member voluntarily leaves | Controller revokes first, then local credentials are removed | | |
