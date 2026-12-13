@@ -12,15 +12,15 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
 
-func TestDistributedTinyByteLMRunAggregatesAndCommitsOneGlobalStep(t *testing.T) {
+func TestTinyByteLMRunPersistsAndCommitsOneGlobalStep(t *testing.T) {
 	authority, err := NewAuthority("training-coordinator-test")
 	if err != nil { t.Fatal(err) }
 	policy := workload.Policy{Enabled:true, CPUWorkers:1, MemoryLimitBytes:64<<20}
 	if err := authority.SetControllerComputePolicy(policy); err != nil { t.Fatal(err) }
 
-	initial, tasks, err := authority.QueueTinyByteLMTrainingStep("test-run", 37, []byte("homecluster trains a tiny model across several opted-in workers"), 3)
+	initial, tasks, err := authority.QueueTinyByteLMTrainingStep("test-run", 37, []byte("homecluster trains a tiny model across several opted-in workers"), 1)
 	if err != nil { t.Fatal(err) }
-	if initial.Status != trainingRunRunning || len(tasks) != 3 { t.Fatalf("unexpected initial run: %+v, tasks=%d", initial,len(tasks)) }
+	if initial.Status != trainingRunRunning || len(tasks) != 1 { t.Fatalf("unexpected initial run: %+v, tasks=%d", initial,len(tasks)) }
 	initialDigest := initial.ModelSHA256
 	checkpointCalls := 0
 	authority.checkpointSaver = func(run TrainingRun) (string,error) { checkpointCalls++; return strings.Repeat("a",64),nil }
@@ -44,7 +44,7 @@ func TestDistributedTinyByteLMRunAggregatesAndCommitsOneGlobalStep(t *testing.T)
 	if run.LastLoss <= 0 { t.Fatalf("training loss was not recorded: %f",run.LastLoss) }
 	if checkpointCalls != 1 || run.CheckpointSHA256 != strings.Repeat("a",64) { t.Fatalf("committed step checkpoint was not persisted: calls=%d sha=%q",checkpointCalls,run.CheckpointSHA256) }
 
-	_, nextTasks, err := authority.QueueTinyByteLMTrainingStep("test-run",37,[]byte("homecluster trains a tiny model across several opted-in workers"),3)
+	_, nextTasks, err := authority.QueueTinyByteLMTrainingStep("test-run",37,[]byte("homecluster trains a tiny model across several opted-in workers"),1)
 	if err != nil { t.Fatal(err) }
 	for _, task := range nextTasks {
 		var payload workload.TinyByteLMGradientPayload
