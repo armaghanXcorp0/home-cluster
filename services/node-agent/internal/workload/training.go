@@ -1,0 +1,73 @@
+package workload
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
+)
+
+// TinyByteLMGradientPayload carries one bounded data shard and the exact model
+// version to which its gradient belongs. The controller never trusts a worker's
+// claimed digest or tensor values; it recomputes the shard result.
+type TinyByteLMGradientPayload struct {
+	RunID string `json:"run_id"`
+	Step uint64 `json:"step"`
+	Rank int `json:"rank"`
+	WorldSize int `json:"world_size"`
+	Model trainingcore.Model `json:"model"`
+	Tokens []byte `json:"tokens"`
+}
+
+type TinyByteLMGradientResult struct {
+	Gradient trainingcore.Gradient `json:"gradient"`
+}
+
+func validateTinyByteLMGradientPayload(raw []byte) error {
+	var p TinyByteLMGradientPayload
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&p); err != nil { return errors.New("tiny byte LM gradient payload is invalid") }
+	if err := d.Decode(&struct{}{}); err != io.EOF { return errors.New("tiny byte LM gradient payload must contain one JSON object") }
+	if p.RunID == "" || len(p.RunID) > 128 || p.WorldSize < 1 || p.WorldSize > trainingcore.MaxWorldSize || p.Rank < 0 || p.Rank >= p.WorldSize {
+		return errors.New("tiny byte LM run or worker rank is invalid")
+	}
+	if err := p.Model.Validate(); err != nil { return fmt.Errorf("tiny byte LM model: %w", err) }
+	if len(p.Tokens) < 2 || len(p.Tokens) > trainingcore.MaxDatasetBytes { return errors.New("tiny byte LM data shard is outside the supported size") }
+	if uint64(len(p.Tokens)-1) > uint64(trainingcore.MaxDatasetBytes-1) { return errors.New("tiny byte LM sample count is too large") }
+	return nil
+}
+
+func estimateTinyByteLMGradientMemory(raw []byte) (uint64, error) {
+	if err := validateTinyByteLMGradientPayload(raw); err != nil { return 0, err }
+	// Model + three gradient tensors + logits/probabilities and bounded runtime.
+	return 3<<20, nil
+}
+
+func executeTinyByteLMGradient(ctx context.Context, raw []byte) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil { return nil, err }
+	var p TinyByteLMGradientPayload
+	if err := json.Unmarshal(raw, &p); err != nil { return nil, errors.New("tiny byte LM gradient payload is invalid") }
+	gradient, err := trainingcore.ComputeGradient(p.RunID, p.Step, p.Rank, p.Model, p.Tokens)
+	if err != nil { return nil, err }
+	if err := ctx.Err(); err != nil { return nil, err }
+	return json.Marshal(TinyByteLMGradientResult{Gradient: gradient})
+}
+
+func verifyTinyByteLMGradient(payload, result []byte) error {
+	if err := validateTinyByteLMGradientPayload(payload); err != nil { return err }
+	var p TinyByteLMGradientPayload
+	if err := json.Unmarshal(payload, &p); err != nil { return err }
+	var got TinyByteLMGradientResult
+	d := json.NewDecoder(bytes.NewReader(result)); d.DisallowUnknownFields()
+	if err := d.Decode(&got); err != nil { return errors.New("tiny byte LM gradient result is invalid") }
+	if err := d.Decode(&struct{}{}); err != io.EOF { return errors.New("tiny byte LM gradient result must contain one JSON object") }
+	want, err := trainingcore.ComputeGradient(p.RunID, p.Step, p.Rank, p.Model, p.Tokens)
+	if err != nil { return err }
+	a, err := json.Marshal(got.Gradient); if err != nil { return err }
+	b, err := json.Marshal(want); if err != nil { return err }
+	if !bytes.Equal(a,b) { return errors.New("worker gradient failed deterministic controller verification") }
+	return nil
+}
