@@ -182,3 +182,36 @@ func TestCorruptStoredChunkCannotBeFinalized(t *testing.T) {
 		t.Fatal("corrupt on-disk chunk was finalized")
 	}
 }
+
+
+func TestCompletedClusterArtifactCanBeReusedByAnotherMember(t *testing.T) {
+	store := newTestStore(t)
+	data := []byte("same content is stored once")
+	request := buildRequest(data, "shared-model.bin", VisibilityCluster)
+	original := uploadAll(t, store, "member-a", request, data)
+	reused, err := store.Create("member-b", request)
+	if err != nil {
+		t.Fatalf("second member could not reuse completed content: %v", err)
+	}
+	if reused.SHA256 != original.SHA256 || reused.OwnerDeviceID != "member-a" || !reused.Complete {
+		t.Fatalf("shared content must retain its original immutable owner: %+v", reused)
+	}
+	if err := store.Delete("member-b", request.SHA256); err == nil {
+		t.Fatal("second member must not be allowed to delete the original member's artifact")
+	}
+	if _, err := store.ReadChunk("member-b", request.SHA256, 0); err != nil {
+		t.Fatalf("second member should be able to read the shared chunk: %v", err)
+	}
+}
+
+func TestIncompleteArtifactCannotBeReusedByDifferentOwner(t *testing.T) {
+	store := newTestStore(t)
+	data := []byte("not complete yet")
+	request := buildRequest(data, "pending.bin", VisibilityCluster)
+	if _, err := store.Create("member-a", request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Create("member-b", request); err == nil {
+		t.Fatal("a different member must not take ownership of an incomplete artifact")
+	}
+}
