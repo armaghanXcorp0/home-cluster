@@ -17,6 +17,12 @@ The agent reports local CPU, memory, system-volume and GPU model/vendor/PCI iden
 5. Data/checkpoint transport: a first peer API and local store are implemented. Artifacts use a whole-file SHA-256 ID, fixed 1 MiB chunks, per-chunk hashes, final whole-file verification, idempotent retries, owner-only writes/deletes, explicit private/cluster visibility, a 1 GiB per-artifact limit and a 2 GiB per-node store quota. The desktop Artifacts screen, native file picker, local chunk-staging progress, agent publish/sync client and mTLS peer endpoints are implemented. Repeating the same chunk is safe after interruption, but dedicated remote-transfer progress/resume UI and transfer benchmarks remain open. Separate control traffic from bulk model data.
 6. Distributed training adapters: the security and implementation decision is documented in `DISTRIBUTED-TRAINING-ENGINE-DESIGN.md`. PyTorch is the initial framework candidate, but its direct distributed primitives are unauthenticated and unencrypted, so raw Gloo/TCPStore must not be exposed on the LAN. The first training adapter will use the HomeCluster mTLS parameter-server relay, then add checkpoint/recovery and model/tensor sharding. No trainer is implemented yet.
 
+## Local training runtime probe
+
+A bounded local probe is now included in the desktop Workloads view. It checks the Python interpreter already available on PATH and reports installed PyTorch, torch.distributed, Gloo/NCCL and local CUDA/ROCm/DirectML information. The probe executes a fixed built-in inspection snippet with a 20-second deadline and bounded output; it does not install software, download models, execute user code, launch training or expose collective ports.
+
+This detection is local to each device. A reported backend or adapter is not evidence that it can train a HomeCluster workload or communicate with another OS/device. Real tensor-operation, memory-pressure and cross-node qualification remain required. Windows Gloo support remains experimental pending physical Windows testing.
+
 ## Hardware and network feasibility
 
 The reported lab has two older Intel mobile laptops with 8 GB RAM each and a Windows computer reported with an AMD Radeon RX 5500 XT and 16 GB RAM. Exact CPU SKUs, NVIDIA GPU models/drivers, AMD runtime, VRAM and LAN speed must be detected before scheduling.
