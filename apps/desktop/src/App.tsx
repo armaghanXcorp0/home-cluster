@@ -45,6 +45,7 @@ type WorkloadTask = {
   created_at_utc: string;
   updated_at_utc: string;
   assigned_device_id?: string;
+  assigned_controller?: boolean;
   attempts: number;
   result?: { size: number; row_start: number; row_end: number; sha256: string; operations: number; verified: boolean };
   error?: string;
@@ -986,7 +987,8 @@ function App() {
                       </div>
                       <div className="workload-task-meta">
                         <span>Created {new Date(task.created_at_utc).toLocaleString()}</span>
-                        {task.assigned_device_id && <span>Worker {task.assigned_device_id.slice(0, 10)}…</span>}
+                        {task.assigned_controller && <span>Worker: this controller computer</span>}
+                        {task.assigned_device_id && !task.assigned_controller && <span>Worker {task.assigned_device_id.slice(0, 10)}…</span>}
                       </div>
                       {task.result && <div className="workload-result"><strong>{task.result.verified ? "Output verified" : "Output returned"}</strong><code>{task.result.sha256}</code><span>{task.result.operations.toLocaleString()} operations</span></div>}
                       {task.error && <p className="resource-inline-error">{task.error}</p>}
