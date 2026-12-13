@@ -129,6 +129,10 @@ func TestEachTrainingRankIsClaimedByADistinctOnlineDevice(t *testing.T) {
 
 	controllerTask, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{CPUWorkers:2,MemoryLimitBytes:64<<20})
 	if err!=nil || controllerTask==nil { t.Fatalf("controller could not claim first rank: task=%v err=%v",controllerTask,err) }
+	// A still-running rank also reserves this computer for its own batch.
+	concurrentRepeat, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{CPUWorkers:2,MemoryLimitBytes:64<<20})
+	if err!=nil { t.Fatal(err) }
+	if concurrentRepeat!=nil { t.Fatalf("controller claimed a second concurrent rank: %+v",concurrentRepeat) }
 	controllerResult, err := workload.Execute(context.Background(),*controllerTask,policy)
 	if err!=nil { t.Fatal(err) }
 	if err:=authority.CompleteControllerWorkloadTask(controllerTask.ID,workload.Completion{Result:controllerResult});err!=nil { t.Fatal(err) }
