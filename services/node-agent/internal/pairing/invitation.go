@@ -874,7 +874,7 @@ func (a *Authority) claimWorkloadTask(deviceID string, isController bool, capaci
 		return queued[i].CreatedAtUTC.Before(queued[j].CreatedAtUTC)
 	})
 	for _, candidate := range queued {
-		requiredMemory, err := workload.EstimatedMemoryBytes(candidate)
+		requiredMemory, err := workload.EstimatedMemoryBytesForWorkers(candidate, capacity.CPUWorkers)
 		if err != nil {
 			candidate.Status = workload.StatusFailed
 			candidate.Error = "stored workload payload failed validation"
