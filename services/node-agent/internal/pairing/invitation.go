@@ -830,6 +830,22 @@ func (a *Authority) claimWorkloadTask(deviceID string, isController bool, capaci
 			changed = true
 		}
 	}
+	for id, run := range a.trainingRuns {
+		if run.Status != trainingRunRunning { continue }
+		for _, item := range a.workloadTasks {
+			if item.BatchID != run.CurrentBatchID { continue }
+			if item.Status == workload.StatusFailed || item.Status == workload.StatusCancelled {
+				run.Status = trainingRunFailed
+				run.LastError = item.Error
+				if run.LastError == "" { run.LastError = "a worker lease expired or a gradient task was cancelled" }
+				run.CurrentBatchID = ""
+				run.UpdatedAtUTC = now
+				a.trainingRuns[id] = run
+				changed = true
+				break
+			}
+		}
+	}
 	for _, item := range a.workloadTasks {
 		assignedToThisWorker := (isController && item.AssignedController) ||
 			(!isController && !item.AssignedController && item.AssignedDeviceID == deviceID)
