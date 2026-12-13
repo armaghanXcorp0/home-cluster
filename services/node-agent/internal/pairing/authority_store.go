@@ -108,6 +108,13 @@ func (a *Authority) loadState() error {
 		}
 		a.resourceSnapshots[id] = snapshot
 	}
+	for id, policy := range state.ComputePolicies {
+		if _, exists := a.members[id]; !exists || a.revoked[id] { continue }
+		if policy.CPUWorkers < 1 || policy.CPUWorkers > 64 || policy.MemoryLimitBytes < workload.MinimumMemory {
+			return fmt.Errorf("member %q has an invalid persisted compute policy", id)
+		}
+		a.computePolicies[id] = policy
+	}
 	for id, task := range state.WorkloadTasks {
 		if id == "" || task.ID != id {
 			return fmt.Errorf("workload record %q has a mismatched ID", id)
