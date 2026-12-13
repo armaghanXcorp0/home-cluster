@@ -128,8 +128,15 @@ func (s *Store) Create(owner string, request ManifestRequest) (Manifest, error) 
 
 	dir := filepath.Join(s.root, request.SHA256)
 	if existing, err := s.loadManifestLocked(request.SHA256); err == nil {
-		if existing.OwnerDeviceID == owner && sameRequest(existing.ManifestRequest, request) {
-			return existing, nil
+		if sameRequest(existing.ManifestRequest, request) {
+			if existing.OwnerDeviceID == owner {
+				return existing, nil
+			}
+			// A completed cluster-visible digest is immutable and content-addressed.
+			// Another member may reuse it, but cannot replace its owner or contents.
+			if existing.Complete && existing.Visibility == VisibilityCluster {
+				return existing, nil
+			}
 		}
 		return Manifest{}, errors.New("an artifact with this digest already exists with different metadata or ownership")
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -154,6 +161,13 @@ func (s *Store) Create(owner string, request ManifestRequest) (Manifest, error) 
 		CreatedAtUTC: time.Now().UTC(),
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "chunks"), 0o700); err != nil {
+		return Manifest{}, err
+	}
+	chunksInfo, err := os.Lstat(filepath.Join(dir, "chunks"))
+	if err != nil || !chunksInfo.IsDir() || chunksInfo.Mode()&os.ModeSymlink != 0 {
+		return Manifest{}, errors.New("artifact chunks path is not a real directory")
+	}
+	if err := securefile.CheckPrivateDirectory(filepath.Join(dir, "chunks"), chunksInfo); err != nil {
 		return Manifest{}, err
 	}
 	if err := s.saveManifestLocked(manifest); err != nil {
@@ -198,14 +212,28 @@ func (s *Store) PutChunk(owner, id string, index int, declaredSize int64, source
 	if hex.EncodeToString(digest[:]) != manifest.ChunkSHA256[index] {
 		return errors.New("artifact chunk checksum does not match its manifest")
 	}
+	chunksDir := filepath.Join(s.root, id, "chunks")
+	if err := ensurePrivateDirectory(chunksDir); err != nil {
+		return err
+	}
 	path := s.chunkPath(id, index)
-	if existing, readErr := os.ReadFile(path); readErr == nil {
+	if info, statErr := os.Lstat(path); statErr == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("artifact chunk path is not a regular file")
+		}
+		if err := securefile.CheckPrivateFile(path, info); err != nil {
+			return err
+		}
+		existing, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
 		if string(existing) == string(data) {
 			return nil
 		}
 		return errors.New("a different chunk already exists at this index")
-	} else if !errors.Is(readErr, os.ErrNotExist) {
-		return readErr
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
 	}
 	return writeAtomic(path, data)
 }
@@ -234,6 +262,16 @@ func (s *Store) Finalize(owner, id string) (Manifest, error) {
 	var total int64
 	for index := range manifest.ChunkSHA256 {
 		path := s.chunkPath(id, index)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return Manifest{}, fmt.Errorf("artifact chunk %d is missing", index)
+		}
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return Manifest{}, fmt.Errorf("artifact chunk %d is not a regular file", index)
+		}
+		if err := securefile.CheckPrivateFile(path, info); err != nil {
+			return Manifest{}, err
+		}
 		file, err := os.Open(path)
 		if err != nil {
 			return Manifest{}, fmt.Errorf("artifact chunk %d is missing", index)
@@ -309,7 +347,18 @@ func (s *Store) ReadChunk(requester, id string, index int) ([]byte, error) {
 	if _, err := expectedChunkSize(manifest, index); err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(s.chunkPath(id, index))
+	path := s.chunkPath(id, index)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("artifact chunk path is not a regular file")
+	}
+	if err := securefile.CheckPrivateFile(path, info); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -444,6 +493,24 @@ func (s *Store) saveManifestLocked(manifest Manifest) error {
 
 func (s *Store) chunkPath(id string, index int) string {
 	return filepath.Join(s.root, id, "chunks", fmt.Sprintf("%06d.chunk", index))
+}
+
+
+func ensurePrivateDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		info, err = os.Lstat(path)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("artifact chunks path is not a real directory")
+	}
+	return securefile.CheckPrivateDirectory(path, info)
 }
 
 func expectedChunkSize(manifest Manifest, index int) (int64, error) {
