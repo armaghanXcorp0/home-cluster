@@ -346,7 +346,7 @@ func (s *Server) handleControllerTaskComplete(w http.ResponseWriter, r *http.Req
 		http.NotFound(w, r)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, workload.MaxResultBytes+2<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, workload.MaxResultBytes+(2<<10))
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	var completion workload.Completion
