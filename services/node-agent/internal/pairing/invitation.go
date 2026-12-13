@@ -872,12 +872,16 @@ func (a *Authority) claimWorkloadTask(deviceID string, isController bool, capaci
 		if candidate.Kind == workload.KindTinyByteLMGradient {
 			alreadyContributed := false
 			for _, previousTask := range a.workloadTasks {
-				if previousTask.BatchID != candidate.BatchID || previousTask.Kind != workload.KindTinyByteLMGradient ||
-					previousTask.Status != workload.StatusCompleted {
+				if previousTask.BatchID != candidate.BatchID || previousTask.Kind != workload.KindTinyByteLMGradient {
 					continue
 				}
-				if (isController && previousTask.CompletedController) ||
-					(!isController && !previousTask.CompletedController && previousTask.CompletedDeviceID == deviceID) {
+				completedHere := previousTask.Status == workload.StatusCompleted &&
+					((isController && previousTask.CompletedController) ||
+						(!isController && !previousTask.CompletedController && previousTask.CompletedDeviceID == deviceID))
+				runningHere := (previousTask.Status == workload.StatusRunning || previousTask.Status == workload.StatusCancelRequested) &&
+					((isController && previousTask.AssignedController) ||
+						(!isController && !previousTask.AssignedController && previousTask.AssignedDeviceID == deviceID))
+				if completedHere || runningHere {
 					alreadyContributed = true
 					break
 				}
