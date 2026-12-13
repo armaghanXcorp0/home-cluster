@@ -140,7 +140,6 @@ function App() {
     try {
       const snapshot = await invoke<ResourceSnapshot>("agent_resources");
       setResourceSnapshot(snapshot);
-      await refreshComputePolicy();
       try {
         const sharing = await invoke<ResourceSharingState>("get_resource_sharing_state");
         setResourceSharingIsMember(sharing.is_member);
@@ -162,7 +161,7 @@ function App() {
     } finally {
       setResourceLoading(false);
     }
-  }, [agentState, clusterState?.configured, refreshComputePolicy]);
+  }, [agentState, clusterState?.configured]);
 
   useEffect(() => {
     if (screen !== "resources") return;
@@ -473,6 +472,7 @@ function App() {
   const goHome = () => setScreen("overview");
   const openResources = () => {
     setResourceError("");
+    void refreshComputePolicy();
     setScreen("resources");
   };
   const openWorkloads = () => {
