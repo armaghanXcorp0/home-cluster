@@ -395,3 +395,10 @@ button:disabled { cursor: not-allowed; }
 .resource-member-metrics > span { display: flex; flex-direction: column; gap: 5px; padding: 9px; border: 1px solid #edf0f6; border-radius: 8px; color: #929db0; font-size: 8px; }
 .resource-member-metrics strong { color: #53627a; font-size: 10px; overflow-wrap: anywhere; }
 @media (max-width: 1050px) { .resource-member-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+
+.resource-sharing-actions {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 14px;
+}
