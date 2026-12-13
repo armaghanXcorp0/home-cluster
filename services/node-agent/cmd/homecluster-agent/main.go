@@ -16,6 +16,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/localapi"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairtransport"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workerprocess"
 )
 
 const version = "0.1.0-dev"
@@ -40,6 +41,8 @@ func main() {
 		}
 	case "serve":
 		err = serve()
+	case "worker-run":
+		err = workerprocess.RunChild(os.Stdin, os.Stdout)
 	case "discover":
 		err = discoverPeers(os.Args[2:])
 	case "help", "--help", "-h":
