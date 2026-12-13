@@ -915,12 +915,12 @@ function App() {
             <div className="flow-header">
               <div className="eyebrow">DISTRIBUTED CPU WORKLOADS</div>
               <h1>Cluster workloads.</h1>
-              <p>Queue a built-in matrix benchmark. Approved member computers that have opted in will claim and execute tasks over the encrypted cluster connection.</p>
+              <p>Queue a matrix benchmark. HomeCluster splits it into row ranges so multiple opted-in computers can calculate different parts at the same time over the encrypted cluster connection.</p>
             </div>
             <section className="panel workload-create-panel">
               <div className="panel-heading">
                 <div><div className="eyebrow">SAFE TEST WORKLOAD</div><h2>Run a matrix benchmark</h2></div>
-                <span className="step-count">CPU prototype</span>
+                <span className="step-count">Distributed CPU prototype</span>
               </div>
               <div className="workload-form-grid">
                 <label className="workload-form-field" htmlFor="matrix-size">
@@ -938,7 +938,7 @@ function App() {
                 <button className="button button--primary" disabled={workloadBusy || matrixSize < 8 || matrixSize > 128} onClick={() => void createMatrixWorkload()}>{workloadBusy ? "Submitting…" : "Add workload to queue"}</button>
                 <button className="button button--secondary" disabled={workloadLoading || workloadBusy} onClick={() => void refreshWorkloads()}>{workloadLoading ? "Refreshing…" : "Refresh queue"}</button>
               </div>
-              <p className="resource-note">This test uses CPU only. It does not train a language model and does not use the detected GPUs.</p>
+              <p className="resource-note">This test uses CPU only. Every row range is an independent task; the controller combines the verified pieces when all ranges finish. It does not train a language model and does not use detected GPUs.</p>
             </section>
             {workloadError && <div className="pairing-error" role="alert">{workloadError}</div>}
             <section className="panel workload-queue-panel">
