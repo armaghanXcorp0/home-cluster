@@ -278,6 +278,7 @@ fn valid_artifact_path(path: &str) -> bool {
 fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
     let allowed = path == "/v1/compute/policy"
         || path == "/v1/training/runtime"
+        || path == "/v1/training/steps"
         || path == "/v1/tasks"
         || path.strip_prefix("/v1/tasks/").map(|tail| {
             let parts: Vec<&str> = tail.split('/').collect();
