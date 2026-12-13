@@ -5,7 +5,7 @@ import { formatBytes, formatPercent } from "./lib/format.js";
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
 
 type Screen = "overview" | "create" | "join" | "devices" | "resources" | "workloads";
-type GPUDevice = { name: string; vendor: string; device_id?: string; bus_id?: string; driver?: string; driver_version?: string; vram_total_bytes?: number; detection_source: string };
+type GPUDevice = { name: string; vendor: string; device_id?: string; bus_id?: string; driver?: string; driver_version?: string; vram_total_bytes?: number; vram_used_bytes?: number; utilization_percent?: number; temperature_celsius?: number; detection_source: string };
 type ResourceSnapshot = {
   collected_at_utc: string;
   cpu: { utilization_percent: number; logical_processors: number };
@@ -812,8 +812,11 @@ function App() {
                             <span>{gpu.vendor}{gpu.device_id ? ` · ${gpu.device_id}` : ""}{gpu.driver ? ` · ${gpu.driver}` : ""}</span>
                           </div>
                           <div className="resource-list-value">
-                            <strong>{gpu.vram_total_bytes ? formatBytes(gpu.vram_total_bytes) : "VRAM unavailable"}</strong>
+                            <strong>{gpu.vram_total_bytes ? (gpu.vram_used_bytes != null ? `${formatBytes(gpu.vram_used_bytes)} / ${formatBytes(gpu.vram_total_bytes)} VRAM used` : `${formatBytes(gpu.vram_total_bytes)} VRAM`) : "VRAM unavailable"}</strong>
                             <span>{gpu.driver_version ? `Driver ${gpu.driver_version}` : "Driver version unavailable"}</span>
+                            {(gpu.utilization_percent != null || gpu.temperature_celsius != null) && (
+                              <span>{gpu.utilization_percent != null ? `${formatPercent(gpu.utilization_percent)} GPU` : "GPU utilization unavailable"}{gpu.temperature_celsius != null ? ` · ${gpu.temperature_celsius}°C` : ""}</span>
+                            )}
                           </div>
                         </div>
                       ))}
