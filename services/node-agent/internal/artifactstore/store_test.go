@@ -33,7 +33,7 @@ func buildRequest(data []byte, name string, visibility Visibility) ManifestReque
 
 func uploadAll(t *testing.T, store *Store, owner string, request ManifestRequest, data []byte) Manifest {
 	t.Helper()
-	manifest, err := store.Create(owner, request)
+	_, err := store.Create(owner, request)
 	if err != nil { t.Fatal(err) }
 	for index := range request.ChunkSHA256 {
 		start := index * int(ChunkSize)
