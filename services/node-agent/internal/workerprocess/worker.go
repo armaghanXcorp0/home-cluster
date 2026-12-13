@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	maxWorkerRequestBytes  = 32 << 10
-	maxWorkerResponseBytes = 96 << 10
+	maxWorkerRequestBytes  = 1 << 20
+	maxWorkerResponseBytes = 1 << 20
 )
 
 type request struct {
