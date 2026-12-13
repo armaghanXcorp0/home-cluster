@@ -67,6 +67,18 @@ struct NetworkStats {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+struct GPUDevice {
+    name: String,
+    vendor: String,
+    device_id: Option<String>,
+    bus_id: Option<String>,
+    driver: Option<String>,
+    driver_version: Option<String>,
+    vram_total_bytes: Option<u64>,
+    detection_source: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 struct ResourceSnapshot {
     collected_at_utc: String,
     cpu: CpuStats,
@@ -74,6 +86,8 @@ struct ResourceSnapshot {
     #[serde(default)]
     disks: Vec<DiskStats>,
     network: Option<NetworkStats>,
+    #[serde(default)]
+    gpus: Vec<GPUDevice>,
     #[serde(default)]
     warnings: Vec<String>,
 }

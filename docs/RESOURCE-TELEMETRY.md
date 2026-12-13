@@ -17,7 +17,9 @@ The controller shows each reporting computer separately, with its latest report 
 | Physical memory total / available / used | Supported via `/proc/meminfo` | Supported via `GlobalMemoryStatusEx` |
 | System volume total / free / available / used | Supported for root filesystem | Supported for the Windows system drive |
 | Network received / sent byte counters | Supported for active non-loopback interfaces | Not available in this implementation |
-| GPU model / utilization | Not implemented | Not implemented |
+| GPU model / vendor / PCI device identity | Supported via lspci with sysfs fallback | Supported via Windows WMI device inventory |
+| NVIDIA driver / total VRAM | Included when nvidia-smi responds; some Linux sysfs drivers expose VRAM for other vendors | Included when nvidia-smi responds; otherwise VRAM is not claimed |
+| GPU utilization / temperature / fan / power | Not implemented | Not implemented |
 | Temperature / fan / power / battery | Not implemented | Not implemented |
 
 Unavailable readings are shown as unavailable; they are not replaced with zero or estimates. If optional disk or network collection fails, the endpoint returns the other valid measurements with a warning.
@@ -33,7 +35,7 @@ Unavailable readings are shown as unavailable; they are not replaced with zero o
 - Revoking a member removes its stored resource snapshot.
 - The controller stores only the latest snapshot for each active member; no history/analytics pipeline is implemented.
 
-Sharing consists only of CPU, memory, system-volume and supported network counters. It does not enable remote desktop, remote shell, reading folders, file transfer, process inspection or hardware control.
+Opted-in sharing includes CPU, memory, system-volume, detected GPU identity/optional metadata and supported network counters. It does not enable remote desktop, remote shell, reading folders, file transfer, process inspection or hardware control.
 
 ## Local API and security
 
@@ -49,7 +51,7 @@ Sharing consists only of CPU, memory, system-volume and supported network counte
 - CPU and RAM are not merged across computers.
 - No cluster-wide total is calculated.
 - No resource limit, reservation or scheduling policy is enforced.
-- No GPU capability or workload compatibility is inferred.
+- GPU model detection does not mean a driver/runtime is ready or that an adapter can execute a selected workload.
 - Network values are cumulative byte counters, not live transfer speeds.
 - A system-volume reading does not mean the volume is shared with another computer.
 
@@ -57,4 +59,4 @@ Sharing consists only of CPU, memory, system-volume and supported network counte
 
 The node-agent resource package validates CPU utilization bounds, physical memory arithmetic, disk capacity arithmetic, timestamp freshness and cancelled contexts. Loopback API tests check authentication and the sharing opt-in state. Pair-transport tests check an approved member's report, a missing certificate and revocation cleanup. Linux and Windows CI jobs run the relevant packages.
 
-The current resource-sharing implementation still requires a fully green CI build and physical cross-computer testing. Validate local readings against the OS resource monitor on supported Pop!_OS and Windows hardware and confirm opt-in, opt-out, reconnect and revocation behavior with two real computers.
+GPU inventory is best-effort hardware discovery and must be compared with lspci/Device Manager and vendor tools on the actual lab devices. The current resource-sharing implementation still requires a fully green CI build and physical cross-computer testing. Validate local readings against the OS resource monitor on supported Pop!_OS and Windows hardware and confirm opt-in, opt-out, reconnect and revocation behavior with two real computers.

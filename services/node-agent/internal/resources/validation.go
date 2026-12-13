@@ -37,6 +37,20 @@ func ValidateSnapshotValues(snapshot Snapshot) error {
 			return fmt.Errorf("disk %q usage does not match its capacity values", disk.Name)
 		}
 	}
+	if len(snapshot.GPUs) > 16 {
+		return errors.New("too many graphics adapters were reported")
+	}
+	for _, gpu := range snapshot.GPUs {
+		if strings.TrimSpace(gpu.Name) == "" || len(gpu.Name) > 256 || strings.TrimSpace(gpu.Vendor) == "" || len(gpu.Vendor) > 64 {
+			return errors.New("graphics adapter identity is missing or too long")
+		}
+		if len(gpu.DeviceID) > 64 || len(gpu.BusID) > 128 || len(gpu.Driver) > 64 || len(gpu.DriverVersion) > 64 || len(gpu.DetectionSource) == 0 || len(gpu.DetectionSource) > 32 {
+			return errors.New("graphics adapter metadata is outside supported bounds")
+		}
+		if gpu.VRAMTotalBytes > (uint64(1) << 50) {
+			return errors.New("graphics adapter VRAM capacity is outside supported bounds")
+		}
+	}
 	if snapshot.Network != nil && (snapshot.Network.InterfaceCount < 0 || snapshot.Network.InterfaceCount > 128) {
 		return errors.New("network interface count is outside supported bounds")
 	}

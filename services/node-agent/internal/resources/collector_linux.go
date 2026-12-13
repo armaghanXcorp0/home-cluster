@@ -71,6 +71,10 @@ func collectPlatform(ctx context.Context) (Snapshot, error) {
 	} else {
 		result.Network = &network
 	}
+	if gpus, gpuErr := collectGPUs(ctx); gpuErr != nil {
+		if ctx.Err() != nil { return Snapshot{}, ctx.Err() }
+		result.Warnings = append(result.Warnings, "GPU inventory is unavailable: "+gpuErr.Error())
+	} else { result.GPUs = gpus }
 	return result, nil
 }
 

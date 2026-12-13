@@ -5,12 +5,14 @@ import { formatBytes, formatPercent } from "./lib/format.js";
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
 
 type Screen = "overview" | "create" | "join" | "devices" | "resources";
+type GPUDevice = { name: string; vendor: string; device_id?: string; bus_id?: string; driver?: string; driver_version?: string; vram_total_bytes?: number; detection_source: string };
 type ResourceSnapshot = {
   collected_at_utc: string;
   cpu: { utilization_percent: number; logical_processors: number };
   memory: { total_bytes: number; available_bytes: number; used_bytes: number; used_percent: number };
   disks: Array<{ name: string; mount_point: string; filesystem?: string; total_bytes: number; free_bytes: number; available_bytes: number; used_bytes: number; used_percent: number }>;
   network: { available: boolean; interface_count: number; received_bytes: number; sent_bytes: number } | null;
+  gpus?: GPUDevice[];
   warnings: string[];
 };
 type PairingInvitation = { id: string; cluster_id: string; token: string; created_at_utc: string; expires_at_utc: string; authority_public_key: string; signature: string; endpoint: string; endpoints?: string[]; port: number };
@@ -626,6 +628,31 @@ function App() {
                     <p>{resourceSnapshot.disks.length > 0 ? `${formatBytes(resourceSnapshot.disks[0].available_bytes)} available` : "No supported volume was reported"}</p>
                   </article>
                 </div>
+                <section className="panel resource-gpu-panel">
+                  <div className="panel-heading">
+                    <div><div className="eyebrow">GRAPHICS HARDWARE</div><h2>Detected GPUs</h2></div>
+                    <span className="step-count">{resourceSnapshot.gpus?.length ?? 0} detected</span>
+                  </div>
+                  {(resourceSnapshot.gpus ?? []).length === 0 ? (
+                    <p className="member-empty">No graphics adapter details were reported by this computer. Detection depends on the operating-system hardware inventory tools.</p>
+                  ) : (
+                    <div className="resource-list">
+                      {(resourceSnapshot.gpus ?? []).map((gpu, index) => (
+                        <div className="resource-list-row" key={gpu.bus_id || gpu.device_id || `${gpu.vendor}-${gpu.name}-${index}`}>
+                          <div className="resource-list-copy">
+                            <strong>{gpu.name}</strong>
+                            <span>{gpu.vendor}{gpu.device_id ? ` · ${gpu.device_id}` : ""}{gpu.driver ? ` · ${gpu.driver}` : ""}</span>
+                          </div>
+                          <div className="resource-list-value">
+                            <strong>{gpu.vram_total_bytes ? formatBytes(gpu.vram_total_bytes) : "VRAM unavailable"}</strong>
+                            <span>{gpu.driver_version ? `Driver ${gpu.driver_version}` : "Driver version unavailable"}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <p className="resource-note">Hardware inventory only. Detected GPUs are not yet scheduled for workloads, and utilization/temperature are not measured.</p>
+                </section>
                 <div className="resource-detail-grid">
                   <section className="panel resource-detail-panel">
                     <div className="panel-heading">

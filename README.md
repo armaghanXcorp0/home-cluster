@@ -10,13 +10,13 @@ The Phase 1 foundation includes a Tauri 2 + React desktop app, bundled Go node a
 
 The Linux DEB and Windows MSI installers package the matching native node agent. End users do not need to install Go or build the agent manually. On desktop launch, the app starts the bundled agent when it is not already running. The overview has an optional **Start HomeCluster when I sign in** setting for the current user; it is off by default.
 
-The Resources screen displays real local CPU, memory and system-volume measurements. Linux also reports cumulative network byte counters; Windows currently marks network counters unavailable. A joined computer may explicitly opt in to share resource snapshots with the cluster owner. This setting is off by default on every joining computer. Opted-in reports are sent every 30 seconds over the member's TLS client-certificate connection and are shown separately per computer in the controller's Resources screen. They are not combined, pooled or treated as reserved compute capacity.
+The Resources screen displays real local CPU, memory, system-volume and detected GPU hardware details. Linux also reports cumulative network byte counters; Windows currently marks network counters unavailable. GPU inventory reports adapter model/vendor and PCI identity, with driver/VRAM details only when reliable operating-system or NVIDIA tools expose them. It does not indicate GPU workload readiness or utilization. A joined computer may explicitly opt in to share resource snapshots with the cluster owner. This setting is off by default on every joining computer. Opted-in reports are sent every 30 seconds over the member's TLS client-certificate connection and are shown separately per computer in the controller's Resources screen. They are not combined, pooled or treated as reserved compute capacity.
 
 The foundation branch passed the 8 December 2026 automated Linux and Windows agent, frontend, DEB and MSI CI jobs. The audit-fix branch adds membership recovery, voluntary leave, frontend helper tests and dependency lockfile generation; it requires its own successful CI run before these changes are build-verified.
 
 Physical two-computer acceptance testing, real-device confirmation of Windows NTFS ACL behavior, sign-in startup behavior, and reconnect/firewall edge cases remain before calling the LAN milestone production-ready. A member can explicitly leave through an mTLS-authenticated controller revocation; an explicit pinned-controller rejection retires the matching protected local membership.
 
-Not implemented: shared storage/file transfer, CPU/GPU pooling, resource scheduling/enforcement, distributed workload execution, arbitrary remote shell, storage replication, and controller failover. No fake device metrics are displayed.
+Not implemented: shared storage/file transfer, CPU/GPU workload pooling, resource scheduling/enforcement, distributed workload execution, arbitrary remote shell, storage replication, and controller failover. GPU inventory is hardware discovery only, not GPU execution. No fake device metrics are displayed.
 
 ## Layout
 

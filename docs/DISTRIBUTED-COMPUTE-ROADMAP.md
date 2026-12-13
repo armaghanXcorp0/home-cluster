@@ -6,11 +6,11 @@ The long-term goal is to coordinate CPU and GPU work across Linux and Windows co
 
 ## Current state
 
-The agent reports local CPU, memory and system-volume measurements and can optionally send member snapshots to the controller. It does not inventory GPUs, start remote jobs, reserve CPU/RAM, transfer model shards, schedule workloads or coordinate distributed gradients. Resource snapshots are visibility data, not worker capacity reservations.
+The agent reports local CPU, memory, system-volume and GPU model/vendor/PCI identity inventory and can optionally send member snapshots to the controller. On Linux it uses lspci with sysfs fallback; on Windows it uses WMI; NVIDIA driver/VRAM data is enriched from nvidia-smi when available. It does not start remote jobs, reserve CPU/RAM, transfer model shards, schedule workloads or coordinate distributed gradients. Resource snapshots are visibility data, not worker capacity reservations.
 
 ## Target components
 
-1. Hardware inventory: CPU features/cores, RAM, disks, GPU vendor/device ID/VRAM, driver/runtime and network link. Use explicit states: detected, driver-ready, backend-ready, workload-compatible, running and output-verified.
+1. Hardware inventory: CPU features/cores, RAM, disks, GPU vendor/device ID, optional VRAM/driver metadata and network link. Basic GPU model/vendor/device detection is implemented; driver/runtime readiness, full VRAM reporting, backend checks and workload compatibility remain future work. Use explicit states: detected, driver-ready, backend-ready, workload-compatible, running and output-verified.
 2. Contribution policy: per-node CPU budget, RAM safety reserve, GPU permission/VRAM budget, active hours, thermal/battery limits, pause and withdraw. Enforce Linux limits using tested cgroups v2 and Windows limits using tested Job Objects. Never describe an advisory setting as enforced.
 3. Authenticated worker protocol: versioned typed job envelopes, mTLS identity, worker capabilities, bounded inputs, deadlines, progress and cancellation. Use an allow-list of built-in tasks; no arbitrary shell, PowerShell, Python or executable upload.
 4. Controller scheduler: queue, admission control, placement by capability and budget, progress, cancellation, retries and audit history. Keep per-node memory separate; use idempotency keys for safe recovery.
@@ -45,4 +45,4 @@ A wired 1 Gbps LAN is a sensible baseline for experiments exchanging tensors fre
 
 ## First implementation slice
 
-Implement CPU/GPU/VRAM/driver/runtime inventory, then safe CPU/RAM budgets, then an authenticated built-in remote task such as a deterministic checksum or matrix benchmark. Add a framework-specific training adapter only after worker transport, scheduling, checkpointing and output validation are stable.
+Complete hardware inventory validation and expose detected GPU adapters in the desktop Resources screen, then build safe CPU/RAM budgets, then an authenticated built-in remote task such as a deterministic checksum or matrix benchmark. Add a framework-specific training adapter only after worker transport, scheduling, checkpointing and output validation are stable.

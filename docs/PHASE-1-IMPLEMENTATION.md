@@ -35,10 +35,11 @@
 - [x] Shared desktop brand/status components and pure formatting helpers are extracted from the main screen.
 - [x] Pure formatting functions have Node-native unit tests.
 - [x] CI bootstraps npm, Go and Rust dependency lockfiles and uses npm ci after the npm lockfile exists.
+- [x] GPU model/vendor/PCI identity inventory on Linux and Windows, with optional NVIDIA driver/VRAM enrichment and bounded report validation.
 
 ## Automated verification
 
-The last completed CI verification of the previous foundation branch was run 48110287534 on 8 December 2026. All five Linux/Windows agent, frontend and installer jobs succeeded. The audit-fix branch needs its own successful workflow run before the new changes are called build-verified.
+The last completed CI verification of the previous foundation branch was run 48110287534 on 8 December 2026. All five Linux/Windows agent, frontend and installer jobs succeeded. The audit-fix baseline revision 427652bd0e829e63d2890292eb3e7b09f9466c8c passed its desktop frontend, Go agent, Windows ACL, Linux DEB and Windows MSI jobs. The new GPU-inventory revision must pass its own CI run before it is called build-verified.
 
 The earlier installer baseline [48089197591](https://github.com/armaghanXcorp0/home-cluster/actions/runs/48089197591) passed Go tests, Windows ACL tests, frontend build, Linux DEB packaging and Windows MSI packaging. That build preceded resource telemetry and member sharing, so it does not verify the current source revision.
 
@@ -57,6 +58,8 @@ The earlier installer baseline [48089197591](https://github.com/armaghanXcorp0/h
 - [ ] Confirm Windows ACL validation with a real end-user installation.
 - [ ] Verify local CPU/RAM/disk readings against OS tools on Linux and Windows.
 - [ ] Verify Linux network byte counters against OS tools.
+- [ ] Compare GPU model/vendor/device identifiers with lspci or Windows Device Manager on real devices.
+- [ ] Where NVIDIA tooling is installed, compare driver version and VRAM with nvidia-smi.
 - [ ] Verify opt-in/opt-out, periodic report freshness, controller display and revocation with two real devices.
 
 ## Not included in Phase 1
@@ -64,7 +67,8 @@ The earlier installer baseline [48089197591](https://github.com/armaghanXcorp0/h
 - [ ] General authenticated peer-to-peer RPC for arbitrary resources/storage.
 - [ ] Cluster-wide resource aggregation into one combined total.
 - [ ] CPU/RAM/GPU workload limits, reservations or enforcement.
-- [ ] GPU and hardware sensor inventory/telemetry.
+- [ ] GPU utilization, temperature, fan, power and battery telemetry.
+- [ ] Accelerator driver/runtime readiness and workload compatibility.
 - [ ] Shared storage/file transfer.
 - [ ] Distributed workload execution and scheduling.
 - [ ] Storage replication and controller failover.

@@ -402,3 +402,7 @@ button:disabled { cursor: not-allowed; }
   justify-content: flex-start;
   margin-top: 14px;
 }
+
+.resource-gpu-panel { min-height: 0; margin-top: 14px; }
+.resource-gpu-panel .panel-heading { margin-bottom: 4px; }
+.resource-gpu-panel .resource-list-row:first-child { border-top: 1px solid #eff2f6; }

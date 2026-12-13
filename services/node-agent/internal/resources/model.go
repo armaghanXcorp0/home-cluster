@@ -10,7 +10,21 @@ type Snapshot struct {
 	Memory         MemoryStats    `json:"memory"`
 	Disks          []DiskStats    `json:"disks,omitempty"`
 	Network        *NetworkStats  `json:"network,omitempty"`
+	GPUs           []GPUDevice    `json:"gpus,omitempty"`
 	Warnings       []string       `json:"warnings,omitempty"`
+}
+
+// GPUDevice describes a detected graphics adapter. VRAM and driver fields are
+// omitted when the operating system does not expose a reliable value.
+type GPUDevice struct {
+	Name            string `json:"name"`
+	Vendor          string `json:"vendor"`
+	DeviceID        string `json:"device_id,omitempty"`
+	BusID           string `json:"bus_id,omitempty"`
+	Driver          string `json:"driver,omitempty"`
+	DriverVersion   string `json:"driver_version,omitempty"`
+	VRAMTotalBytes  uint64 `json:"vram_total_bytes,omitempty"`
+	DetectionSource string `json:"detection_source"`
 }
 
 type CPUStats struct {

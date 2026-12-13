@@ -13,7 +13,7 @@ Snapshot: 13 December 2026. This document distinguishes existing implementation 
 | Enrollment/peer operations | HTTPS/TLS on private interfaces, TCP 38292 | Signed one-use invitation, pinned authority key, Ed25519 identity and membership certificate |
 | Controller persistence | Protected JSON files and persisted Ed25519 authority key | Single controller, no high availability |
 | Presence | mTLS heartbeat every 30 seconds | ONLINE/OFFLINE last-seen status only |
-| Resource telemetry | Linux/Windows CPU, memory and system volume; Linux network counters | Per-node snapshots; no GPU telemetry or compute pooling |
+| Resource telemetry | Linux/Windows CPU, memory and system volume; Linux network counters; GPU adapter model/vendor/PCI identity | Optional driver/VRAM details only where exposed; no GPU utilization or compute pooling |
 | Resource contribution | Explicit member opt-in for telemetry | Telemetry is not workload execution or resource reservation |
 | Storage | Protected local selected-folder registry and local file handlers | No complete remote folder transport or desktop Storage workflow |
 | Packaging | Linux DEB and Windows MSI with bundled agent | CI packaging exists; physical install QA remains |
@@ -40,8 +40,8 @@ The Phase 0 document proposes gRPC, native IPC, SQLite, Linux systemd and a Wind
 
 Previous feature-branch CI run 48110287534 on 8 December 2026 passed Linux/Windows Go tests, frontend build, Linux DEB and Windows MSI. Audit-fix changes need their own successful run.
 
-Physical testing remains required for cross-OS discovery/enrollment, Windows ACL behavior on end-user install, startup lifecycle, DHCP reconnect, firewall/client isolation, OS resource-reading comparison and revoke/rejoin end-to-end.
+Physical testing remains required for cross-OS discovery/enrollment, Windows ACL behavior on end-user install, startup lifecycle, DHCP reconnect, firewall/client isolation, OS resource-reading and GPU inventory comparison, and revoke/rejoin end-to-end.
 
 ## Planned, not shipped
 
-SQLite, generic gRPC, task scheduling, workload reservations, GPU discovery/execution, complete remote-folder transfer, replication and controller failover remain future milestones with separate security reviews and acceptance gates.
+SQLite, generic gRPC, task scheduling, workload reservations/enforcement, GPU utilization and execution, accelerator readiness checks, complete remote-folder transfer, replication and controller failover remain future milestones with separate security reviews and acceptance gates. Basic GPU model/vendor inventory is implemented.
