@@ -44,6 +44,7 @@ type Result struct {
 }
 
 type pythonReport struct {
+	PythonMajor int `json:"python_major"`
 	PythonVersion string `json:"python_version"`
 	PyTorchAvailable bool `json:"pytorch_available"`
 	PyTorchVersion string `json:"pytorch_version,omitempty"`
@@ -64,6 +65,7 @@ type commandFunc func(context.Context, string, ...string) ([]byte, error)
 const pythonProbe = `import json, platform, sys
 
 r = {
+    "python_major": int(sys.version_info[0]),
     "python_version": platform.python_version(),
     "pytorch_available": False,
     "distributed_available": False,
@@ -255,8 +257,8 @@ func probeCandidates(
 			lastErr = errors.New("Python runtime probe returned invalid JSON")
 			continue
 		}
-		if strings.TrimSpace(report.PythonVersion) == "" {
-			lastErr = errors.New("Python runtime probe did not report a version")
+		if report.PythonMajor < 3 || strings.TrimSpace(report.PythonVersion) == "" {
+			lastErr = errors.New("Python 3 is required for the training runtime")
 			continue
 		}
 		return report, executable, nil
