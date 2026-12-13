@@ -56,7 +56,7 @@ func TestExecuteIsDeterministicAndBudgeted(t *testing.T) {
 	if string(first) != string(second) {
 		t.Fatalf("expected deterministic output, got %s and %s", first, second)
 	}
-	if _, err := Execute(context.Background(), task, Policy{Enabled: true, CPUWorkers: 1, MemoryLimitBytes: MinimumMemory}); err == nil {
+	if _, err := Execute(context.Background(), task, Policy{Enabled: true, CPUWorkers: 1, MemoryLimitBytes: 1 << 20}); err == nil {
 		t.Fatal("expected task exceeding memory budget to be rejected")
 	}
 }
