@@ -59,6 +59,12 @@ The trainingcore package also defines a bounded, versioned checkpoint envelope. 
 
 The codec produces bytes that can be stored as a checkpoint artifact using the existing artifact store. It does not yet write checkpoints automatically at every committed step, restore an interrupted coordinator, or replay/validate worker state; those are still required for crash recovery.
 
+## Gradient wire format
+
+The trainingcore package includes a bounded binary gradient codec for the later mTLS relay. It uses a versioned HCG1 envelope, a strict JSON metadata header (run ID, global step, model digest, rank, sample count and loss), followed by fixed-shape little-endian float64 tensors. Decoding enforces exact byte length, known header fields, fixed tensor counts, supported rank/sample bounds and finite values. The current payload is comfortably below 128 KiB.
+
+This codec is transport-ready data formatting only. No controller endpoint or separate-computer gradient exchange is wired in yet.
+
 ## Required next integrations
 
 1. Add a fixed, versioned training runner; never accept arbitrary uploaded scripts.
