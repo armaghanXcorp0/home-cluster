@@ -115,6 +115,14 @@ func (a *Authority) loadState() error {
 		}
 		a.computePolicies[id] = policy
 	}
+	if state.ControllerComputePolicy != nil {
+		policy := *state.ControllerComputePolicy
+		if policy.CPUWorkers < 1 || policy.CPUWorkers > 64 || policy.MemoryLimitBytes < workload.MinimumMemory {
+			return errors.New("controller has an invalid persisted compute policy")
+		}
+		a.controllerComputePolicy = policy
+		a.controllerComputePolicySet = true
+	}
 	for id, task := range state.WorkloadTasks {
 		if id == "" || task.ID != id {
 			return fmt.Errorf("workload record %q has a mismatched ID", id)
