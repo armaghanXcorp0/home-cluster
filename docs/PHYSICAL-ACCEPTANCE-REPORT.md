@@ -33,7 +33,15 @@ Complete this report on real Pop!_OS laptops and the Windows computer. CI succes
 | Owner revokes member | Next operation rejects member; stale local state retires | | |
 | Member voluntarily leaves | Controller revokes first, then local credentials are removed | | |
 | Rejoin after revocation | Fresh invitation creates new membership | | |
-| Windows ACL validation | End-user install accepts only approved principals | | |
+| Windows ACL validation | End-user install accepts only approved principals | |
+| Compute policy opt-in | Worker does not claim jobs until explicit opt-in | |
+| CPU worker setting | Built-in workload goroutines do not exceed the selected worker count | |
+| Memory task admission | Jobs with estimated memory above policy are skipped/rejected | |
+| Workload mTLS claim | Only approved member certificate can claim a task | |
+| Workload result verification | Controller recomputes deterministic matrix digest and rejects mismatches | |
+| Lease recovery | Kill worker during a job; controller requeues after lease expiry | |
+| Workload cancellation | Queued task cancels immediately; running task reaches cancelled state on completion | |
+| Worker revocation | Assigned tasks are requeued or cancelled when member is revoked | | |
 | Uninstall | User data is preserved | | |
 
 ## Evidence
