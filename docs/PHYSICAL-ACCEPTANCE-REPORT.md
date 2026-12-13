@@ -37,8 +37,11 @@ Complete this report on real Pop!_OS laptops and the Windows computer. CI succes
 | Rejoin after revocation | Fresh invitation creates new membership | | |
 | Windows ACL validation | End-user install accepts only approved principals | |
 | Compute policy opt-in | Controller host and joined worker do not claim jobs until their respective explicit opt-in | |
-| CPU worker setting | Built-in workload goroutines do not exceed the selected worker count | |
+| CPU worker setting | OS CPUQuota (Linux) / Job Object hard cap (Windows) matches the selected worker budget | |
+| Worker isolation | Task process runs separately from the desktop/node-agent process | |
+| OS limit failure | A task is not executed when the OS refuses CPU or memory enforcement | |
 | Memory task admission | Jobs with estimated memory above policy are skipped/rejected | |
+| Worker memory ceiling | Task process stays within the selected cgroup/Job Object memory limit or is terminated by the OS | |
 | Workload mTLS claim | Only approved member certificate can claim a task; controller host claims only through its local agent authority | |
 | Workload result verification | Controller recomputes deterministic matrix digest and rejects mismatches | |
 | Lease recovery | Kill worker during a job; controller requeues after lease expiry | |
