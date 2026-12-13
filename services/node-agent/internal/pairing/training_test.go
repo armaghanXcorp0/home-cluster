@@ -155,3 +155,19 @@ func TestEachTrainingRankIsClaimedByADistinctOnlineDevice(t *testing.T) {
 	run:=authority.ListTrainingRuns()[0]
 	if run.Status!=trainingRunReady || run.CompletedSteps!=1 { t.Fatalf("two-device training step did not commit: %+v",run) }
 }
+
+
+func TestTrainingQueueRejectsRanksWithoutReadyControllerWorker(t *testing.T) {
+	authority, err := NewAuthority("training-controller-unavailable-test")
+	if err != nil { t.Fatal(err) }
+	authority.controllerWorkerAvailable = func() bool { return false }
+	if err := authority.SetControllerComputePolicy(workload.Policy{Enabled:true,CPUWorkers:1,MemoryLimitBytes:64<<20}); err != nil {
+		t.Fatal(err)
+	}
+	if got:=authority.TrainingWorkerCount(); got!=0 {
+		t.Fatalf("unavailable controller was counted as a worker: %d",got)
+	}
+	if _,_,err:=authority.QueueTinyByteLMTrainingStep("unavailable-run",1,[]byte("a training sample"),1);err==nil {
+		t.Fatal("training batch was queued without an available opted-in worker")
+	}
+}
