@@ -3,6 +3,8 @@ package pairtransport
 import (
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -82,4 +84,32 @@ func TestConcurrentMemberStateUpdatesPreserveBothFields(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	if !saved.ShareResources { t.Fatal("concurrent sharing update was lost") }
 	if saved.ControllerEndpoint != "new.local" { t.Fatalf("controller endpoint = %q, want new.local", saved.ControllerEndpoint) }
+}
+
+
+func TestForgetRevokedMembershipRemovesOnlyMatchingProtectedIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), membershipFile)
+	expected := memberState{
+		ClusterID: "revoked-cluster",
+		DeviceID: "revoked-device",
+		PrivateKey: make([]byte, ed25519.PrivateKeySize),
+	}
+	raw, err := json.Marshal(expected)
+	if err != nil { t.Fatal(err) }
+	if err := secureWrite(path, raw); err != nil { t.Fatal(err) }
+
+	wrongIdentity := expected
+	wrongIdentity.DeviceID = "different-device"
+	if err := forgetRevokedMembership(path, wrongIdentity); err == nil {
+		t.Fatal("must not remove a membership with a different device identity")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("membership was removed after identity mismatch: %v", err)
+	}
+	if err := forgetRevokedMembership(path, expected); err != nil {
+		t.Fatalf("forgetRevokedMembership() error = %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("membership still exists after confirmed revocation: %v", err)
+	}
 }
