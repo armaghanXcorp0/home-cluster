@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math"
 	"testing"
+	"strings"
 )
 
 func copyModel(source Model) Model {
@@ -177,7 +178,7 @@ func TestApplySGDRejectsStaleModelWithoutPartialMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	aggregated.ModelSHA256 = bytes.Repeat([]byte("0"), 64)[0:64]
+	aggregated.ModelSHA256 = strings.Repeat("0", 64)
 	if _, err := ApplySGD(&model, aggregated, 0.1, 1.0); err == nil {
 		t.Fatal("stale model gradient was accepted")
 	}
