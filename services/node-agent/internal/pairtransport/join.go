@@ -250,7 +250,11 @@ func (c *controllerMemberClient) request(ctx context.Context, method, path strin
 		return nil, err
 	}
 	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
+		if strings.Contains(path, "/chunks/") {
+			request.Header.Set("Content-Type", "application/octet-stream")
+		} else {
+			request.Header.Set("Content-Type", "application/json")
+		}
 	}
 	return c.client.Do(request)
 }
