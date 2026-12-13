@@ -64,6 +64,11 @@ type Store struct {
 	root string
 }
 
+// One Store instance per user data path keeps local UI and mTLS peer handlers
+// synchronized when they access the same on-disk artifact directory.
+var currentUserStoresMu sync.Mutex
+var currentUserStores = make(map[string]*Store)
+
 func NewForCurrentUser() (*Store, error) {
 	configRoot, err := os.UserConfigDir()
 	if err != nil {
@@ -86,7 +91,18 @@ func NewForCurrentUser() (*Store, error) {
 	if err := securefile.CheckPrivateDirectory(configDir, info); err != nil {
 		return nil, err
 	}
-	return newAt(filepath.Join(configDir, "artifacts"))
+	root := filepath.Join(configDir, "artifacts")
+	currentUserStoresMu.Lock()
+	defer currentUserStoresMu.Unlock()
+	if existing := currentUserStores[root]; existing != nil {
+		return existing, nil
+	}
+	store, err := newAt(root)
+	if err != nil {
+		return nil, err
+	}
+	currentUserStores[root] = store
+	return store, nil
 }
 
 func NewAtPathForTesting(root string) (*Store, error) {
