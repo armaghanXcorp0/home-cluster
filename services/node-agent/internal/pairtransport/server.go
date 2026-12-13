@@ -446,7 +446,13 @@ func (s *Server) handleControllerArtifacts(w http.ResponseWriter, r *http.Reques
 			http.Error(w, "could not list artifacts", http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, map[string]any{"artifacts": manifests})
+		complete := make([]artifactstore.Manifest, 0, len(manifests))
+		for _, manifest := range manifests {
+			if manifest.Complete {
+				complete = append(complete, manifest)
+			}
+		}
+		writeJSON(w, map[string]any{"artifacts": complete})
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 		decoder := json.NewDecoder(r.Body)
