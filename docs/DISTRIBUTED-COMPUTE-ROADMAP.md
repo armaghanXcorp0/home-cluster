@@ -55,6 +55,10 @@ The desktop **Workloads** screen can queue a CPU matrix-multiply benchmark or on
 
 The policy's memory value is both a bounded task-admission estimate and an OS process-memory ceiling for the isolated worker. The OS limit applies only to the worker process, not the desktop app or other applications. If the platform backend cannot apply CPU and memory limits, the worker does not run. Complete physical cancellation, OOM, cleanup and resource-measurement tests on the target Linux and Windows devices before production.
 
-## First implementation slice
+## Next implementation priorities
 
-Complete hardware inventory validation and expose detected GPU adapters in the desktop Resources screen, then build safe CPU/RAM budgets, then an authenticated built-in remote task such as a deterministic checksum or matrix benchmark. Add a framework-specific training adapter only after worker transport, scheduling, checkpointing and output validation are stable.
+1. Complete physical Pop!_OS and Windows acceptance for pairing, OS CPU/RAM ceilings, multi-rank gradient execution, cancellation, sleep/resume and controller/worker restart.
+2. Add a durable multi-step/epoch trainer with user-visible pause/resume and checkpoint-based fallback restoration after authority-state loss or corruption.
+3. Benchmark CPU scaling over Ethernet and Wi-Fi; report per-node CPU, RAM, task time, network traffic and throughput without pooling memory.
+4. Qualify a real GPU executor per operating system and exact device. Adapter detection alone must never enable a GPU task. The reported Radeon RX 5500 XT must remain CPU-only until a tested backend is available.
+5. Evaluate a fixed, versioned PyTorch/Transformer runner after the CPU reference passes physical multi-device recovery. Add model/tensor parallelism only with encrypted transport and proof that models larger than one node's memory can be sharded safely.
