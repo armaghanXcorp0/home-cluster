@@ -1,6 +1,6 @@
 # Distributed LLM Training Engine — Architecture Decision
 
-**Status:** A bounded local training-runtime probe and verified artifact transport are implemented. A tiny CPU language-model math reference and checkpoint codec are in an open feature PR. No network-distributed trainer, secure gradient relay, automatic committed-step checkpoint/recovery, PyTorch training runner, model/tensor parallelism, or GPU execution backend is shipped.
+**Status:** A bounded local training-runtime probe, verified artifact transport, tiny CPU language-model numerical reference, and bounded checkpoint codec are included in the current feature PR. No network-distributed trainer, secure gradient relay, automatic committed-step checkpoint/recovery, PyTorch training runner, model/tensor parallelism, or GPU execution backend is shipped.
 
 ## Goal
 
@@ -11,6 +11,14 @@ The first actual model-training milestone should prove correct distributed gradi
 ## Current runtime detection
 
 The desktop Workloads screen can inspect the existing Python 3 interpreter and report PyTorch, torch.distributed, Gloo/NCCL and local CUDA/ROCm/DirectML availability. The probe is bounded, executes only a fixed built-in inspection snippet, and does not install dependencies, execute user scripts or open distributed ports. See TRAINING-RUNTIME-PROBE.md. Its result is only a local capability hint; each node still needs a compatible fixed runner and a real tensor-operation test.
+
+## T1 tiny CPU reference implementation
+
+The Go package at services/node-agent/internal/trainingcore contains a deterministic byte-level neural bigram model (256-byte vocabulary, 16-dimensional embedding, 8,448 parameters), exact adjacent-byte sample sharding, per-rank cross-entropy gradients, sample-weighted aggregation, stale-model checks and clipped SGD. Its in-process reference harness compares one-rank and four-rank updates and tests that a small repeated corpus reduces loss.
+
+A versioned checkpoint codec binds model weights, dataset/tokenizer digests, runner version, committed step, world size, data cursor and SGD configuration. Its SHA-256 envelope rejects tampering and unknown fields. The codec can produce bytes for the artifact store, but automatic committed-step persistence and crash recovery are not wired yet.
+
+This is an intentionally tiny math/protocol proof, not a Transformer or meaningful language generator. The ranks currently run inside one process; no separate-computer gradient transport is implemented. See TINY-BYTE-LM-REFERENCE.md.
 
 ## Framework direction
 
