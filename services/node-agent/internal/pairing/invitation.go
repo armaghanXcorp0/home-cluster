@@ -780,7 +780,8 @@ func (a *Authority) claimWorkloadTask(deviceID string, isController bool, capaci
 	for _, item := range a.workloadTasks {
 		assignedToThisWorker := (isController && item.AssignedController) ||
 			(!isController && !item.AssignedController && item.AssignedDeviceID == deviceID)
-		if item.Status == workload.StatusRunning && assignedToThisWorker && item.LeaseExpiresAt.After(now) {
+		if (item.Status == workload.StatusRunning || item.Status == workload.StatusCancelRequested) &&
+			assignedToThisWorker && item.LeaseExpiresAt.After(now) {
 			if changed {
 				if err := a.saveLocked(); err != nil {
 					for id, prior := range previous { a.workloadTasks[id] = prior }
