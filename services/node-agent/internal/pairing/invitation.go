@@ -303,6 +303,9 @@ func (a *Authority) RequestPairing(request PairingRequest) (PendingDevice, error
 	if request.InvitationID == "" || request.DeviceID == "" || len(request.DeviceID) > 128 {
 		return PendingDevice{}, errors.New("invitation ID and a valid device ID are required")
 	}
+	if request.DeviceID == ControllerWorkerID {
+		return PendingDevice{}, errors.New("device ID is reserved for the local controller worker")
+	}
 	if len(request.DeviceName) == 0 || len(request.DeviceName) > MaxDeviceNameBytes {
 		return PendingDevice{}, errors.New("device name must contain between 1 and 96 bytes")
 	}
