@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	maxWorkerStdoutBytes = 96 << 10
+	maxWorkerStdoutBytes = maxWorkerResponseBytes + 1
 	maxWorkerStderrBytes = 8 << 10
 )
 
@@ -70,13 +70,8 @@ func platformAvailability() LimitsAvailability {
 	}
 }
 
-func runWorkerCommand(ctx context.Context, executable, taskID string, input []byte, policy workload.Policy) ([]byte, error) {
-	systemdRun, err := exec.LookPath("systemd-run")
-	if err != nil {
-		return nil, errors.New("systemd-run is required for enforced Linux CPU and memory limits")
-	}
-	unit := "homecluster-worker-" + taskID + ".scope"
-	args := []string{
+func buildSystemdRunArgs(executable, unit string, policy workload.Policy) []string {
+	return []string{
 		"--user",
 		"--scope",
 		"--quiet",
@@ -86,10 +81,20 @@ func runWorkerCommand(ctx context.Context, executable, taskID string, input []by
 		"--property=CPUQuotaPeriodSec=100ms",
 		"--property=MemoryMax=" + strconv.FormatUint(policy.MemoryLimitBytes, 10),
 		"--property=TasksMax=16",
+		"--property=RuntimeMaxSec=45s",
 		"--",
 		executable,
 		"worker-run",
 	}
+}
+
+func runWorkerCommand(ctx context.Context, executable, taskID string, input []byte, policy workload.Policy) ([]byte, error) {
+	systemdRun, err := exec.LookPath("systemd-run")
+	if err != nil {
+		return nil, errors.New("systemd-run is required for enforced Linux CPU and memory limits")
+	}
+	unit := "homecluster-worker-" + taskID + ".scope"
+	args := buildSystemdRunArgs(executable, unit, policy)
 	command := exec.CommandContext(ctx, systemdRun, args...)
 	command.Stdin = bytes.NewReader(input)
 	stdout := &cappedBuffer{limit: maxWorkerStdoutBytes}
