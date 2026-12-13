@@ -190,3 +190,49 @@ func TestApplySGDRejectsStaleModelWithoutPartialMutation(t *testing.T) {
 		t.Fatal("model was modified after invalid optimizer input")
 	}
 }
+
+
+func TestComputeGradientMatchesFiniteDifference(t *testing.T) {
+	model := NewModel(37)
+	tokens := []byte{17, 42, 88}
+	gradient, err := ComputeGradient("finite-difference", 0, 0, model, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const epsilon = 1e-6
+	check := func(name string, target *[]float64, index int, analytical float64) {
+		t.Helper()
+		plus := copyModel(model)
+		minus := copyModel(model)
+		switch name {
+		case "embedding":
+			plus.Embedding[index] += epsilon
+			minus.Embedding[index] -= epsilon
+		case "output":
+			plus.OutputWeight[index] += epsilon
+			minus.OutputWeight[index] -= epsilon
+		case "bias":
+			plus.OutputBias[index] += epsilon
+			minus.OutputBias[index] -= epsilon
+		default:
+			t.Fatalf("unknown parameter tensor %q", name)
+		}
+		plusLoss, err := EvaluateLoss(plus, tokens)
+		if err != nil {
+			t.Fatal(err)
+		}
+		minusLoss, err := EvaluateLoss(minus, tokens)
+		if err != nil {
+			t.Fatal(err)
+		}
+		numerical := (plusLoss - minusLoss) / (2 * epsilon)
+		requireClose(t, analytical, numerical, 2e-6)
+	}
+
+	embeddingIndex := 17*DefaultEmbeddingDim + 4
+	check("embedding", &model.Embedding, embeddingIndex, gradient.Embedding[embeddingIndex])
+	outputIndex := 4*VocabularySize + 42
+	check("output", &model.OutputWeight, outputIndex, gradient.OutputWeight[outputIndex])
+	biasIndex := 88
+	check("bias", &model.OutputBias, biasIndex, gradient.OutputBias[biasIndex])
+}
