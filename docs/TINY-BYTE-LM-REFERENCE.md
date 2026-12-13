@@ -35,7 +35,7 @@ The current RunDataParallelStep helper executes this flow sequentially inside on
 
 ## Bounds
 
-- Dataset bytes per step: at most 1 MiB.
+- Dataset bytes per step: at most 16 KiB per local training step, limiting CPU work on older nodes.
 - Worker ranks: 1–64.
 - Fixed model architecture and fixed tensor shapes; no user-provided code or tensor names.
 - Non-finite model values, gradients and optimizer results are rejected.
