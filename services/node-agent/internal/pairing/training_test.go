@@ -14,6 +14,7 @@ import (
 
 func TestTinyByteLMRunPersistsAndCommitsOneGlobalStep(t *testing.T) {
 	authority, err := NewAuthority("training-coordinator-test")
+	authority.controllerWorkerAvailable = func() bool { return true }
 	if err != nil { t.Fatal(err) }
 	policy := workload.Policy{Enabled:true, CPUWorkers:1, MemoryLimitBytes:64<<20}
 	if err := authority.SetControllerComputePolicy(policy); err != nil { t.Fatal(err) }
@@ -58,6 +59,7 @@ func TestTinyByteLMRunPersistsAndCommitsOneGlobalStep(t *testing.T) {
 
 func TestTrainingRunStateSurvivesControllerRestart(t *testing.T) {
 	authority, err := NewAuthority("training-restart-test")
+	authority.controllerWorkerAvailable = func() bool { return true }
 	if err != nil { t.Fatal(err) }
 	dir := t.TempDir()
 	privateKeyPath := filepath.Join(dir,"authority.key")
@@ -79,6 +81,7 @@ func TestTrainingRunStateSurvivesControllerRestart(t *testing.T) {
 
 func TestFailedTrainingBatchCanBeRetriedWithoutAdvancingModel(t *testing.T) {
 	authority, err := NewAuthority("training-retry-test")
+	authority.controllerWorkerAvailable = func() bool { return true }
 	if err != nil { t.Fatal(err) }
 	if err := authority.SetControllerComputePolicy(workload.Policy{Enabled:true,CPUWorkers:1,MemoryLimitBytes:64<<20}); err != nil { t.Fatal(err) }
 	initial,_,err:=authority.QueueTinyByteLMTrainingStep("retry-run",9,[]byte("retry this tiny batch safely"),1)
@@ -101,6 +104,7 @@ func trainingModelDigest(model trainingcore.Model) (string,error) { return train
 
 func TestEachTrainingRankIsClaimedByADistinctOnlineDevice(t *testing.T) {
 	authority, err := NewAuthority("rank-per-device-test")
+	authority.controllerWorkerAvailable = func() bool { return true }
 	if err != nil { t.Fatal(err) }
 	policy := workload.Policy{Enabled:true,CPUWorkers:2,MemoryLimitBytes:64<<20}
 	if err := authority.SetControllerComputePolicy(policy); err != nil { t.Fatal(err) }
