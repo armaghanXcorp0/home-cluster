@@ -89,8 +89,17 @@ func saveTrainingRunCheckpoint(run TrainingRun) (string, error) {
 	}
 	store, err := artifactstore.NewForCurrentUser()
 	if err != nil { return "", fmt.Errorf("open local checkpoint artifact store: %w",err) }
+	previousSHA := run.CheckpointSHA256
+	manifests, err := store.List("local")
+	if err != nil { return "", fmt.Errorf("inspect checkpoint artifact storage: %w",err) }
+	if len(manifests) >= artifactstore.MaxArtifacts && previousSHA != "" {
+		if err := store.Delete("local",previousSHA); err != nil { return "", fmt.Errorf("rotate previous training checkpoint: %w",err) }
+	}
 	manifest, err := trainingcore.SaveCheckpointArtifact(store,"local",name,artifactstore.VisibilityCluster,checkpoint)
 	if err != nil { return "", fmt.Errorf("save committed model checkpoint: %w",err) }
+	if previousSHA != "" && previousSHA != manifest.SHA256 {
+		_ = store.Delete("local",previousSHA)
+	}
 	return manifest.SHA256,nil
 }
 
