@@ -976,11 +976,15 @@ func (a *Authority) completeWorkloadTask(deviceID string, isController bool, tas
 			break
 		}
 	}
+	var newCheckpointSHA string
 	if task.Kind == workload.KindTinyByteLMGradient {
 		if err := a.commitTrainingBatchLocked(task.BatchID); err != nil {
 			a.workloadTasks[taskID] = previous
 			if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
 			return fmt.Errorf("commit distributed training step: %w", err)
+		}
+		if hadTrainingRun {
+			newCheckpointSHA = a.trainingRuns[trainingRunID].CheckpointSHA256
 		}
 	}
 	if !isController {
@@ -989,7 +993,14 @@ func (a *Authority) completeWorkloadTask(deviceID string, isController bool, tas
 	if err := a.saveLocked(); err != nil {
 		a.workloadTasks[taskID] = previous
 		if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
+		if newCheckpointSHA != "" && newCheckpointSHA != previousTrainingRun.CheckpointSHA256 {
+			deleteTrainingRunCheckpoint(newCheckpointSHA)
+		}
 		return fmt.Errorf("persist workload completion: %w", err)
+	}
+	if hadTrainingRun && previousTrainingRun.CheckpointSHA256 != "" &&
+		previousTrainingRun.CheckpointSHA256 != newCheckpointSHA {
+		deleteTrainingRunCheckpoint(previousTrainingRun.CheckpointSHA256)
 	}
 	return nil
 }
