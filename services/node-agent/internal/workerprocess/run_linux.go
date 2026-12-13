@@ -52,7 +52,7 @@ func platformAvailability() LimitsAvailability {
 			Note:      "a unified cgroup v2 hierarchy with both cpu and memory controllers is required; workloads are not started without it",
 		}
 	}
-	systemdRun, runErr := exec.LookPath("systemd-run")
+	_, runErr := exec.LookPath("systemd-run")
 	systemctl, ctlErr := exec.LookPath("systemctl")
 	if runErr != nil || ctlErr != nil {
 		return LimitsAvailability{
