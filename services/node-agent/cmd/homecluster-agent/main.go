@@ -70,6 +70,7 @@ func serve() error {
 
 	// Keep joined member/controller state fresh while this agent is running.
 	go maintainControllerHeartbeat(ctx)
+	go runWorkerLoop(ctx)
 
 	hostname, hostErr := os.Hostname()
 	if hostErr != nil {
@@ -90,6 +91,27 @@ func serve() error {
 	fmt.Printf("HomeCluster agent %s listening on %s (loopback only)\n", version, localapi.ListenAddress)
 	fmt.Printf("LAN enrollment listener uses private interfaces only on TCP %d\n", pairtransport.DefaultPort)
 	return localServer.Serve(ctx)
+}
+
+
+func runWorkerLoop(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	var lastLogged time.Time
+	for {
+		workerCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		err := pairtransport.RunWorkerOnce(workerCtx)
+		cancel()
+		if err != nil && ctx.Err() == nil && time.Since(lastLogged) >= 30*time.Second {
+			fmt.Fprintf(os.Stderr, "HomeCluster worker: %v\n", err)
+			lastLogged = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func maintainControllerHeartbeat(ctx context.Context) {
