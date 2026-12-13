@@ -9,6 +9,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/artifactstore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
@@ -37,6 +38,7 @@ type TrainingRun struct {
 	Status string `json:"status"`
 	CurrentBatchID string `json:"current_batch_id,omitempty"`
 	ModelSHA256 string `json:"model_sha256"`
+	CheckpointSHA256 string `json:"checkpoint_sha256,omitempty"`
 	LastLoss float64 `json:"last_loss,omitempty"`
 	LastGradientNorm float64 `json:"last_gradient_norm,omitempty"`
 	LastError string `json:"last_error,omitempty"`
@@ -51,6 +53,7 @@ type TrainingRunSummary struct {
 	NextStep uint64 `json:"next_step"`
 	CompletedSteps uint64 `json:"completed_steps"`
 	ModelSHA256 string `json:"model_sha256"`
+	CheckpointSHA256 string `json:"checkpoint_sha256,omitempty"`
 	DatasetSHA256 string `json:"dataset_sha256"`
 	LastLoss float64 `json:"last_loss,omitempty"`
 	LastGradientNorm float64 `json:"last_gradient_norm,omitempty"`
@@ -60,11 +63,42 @@ type TrainingRunSummary struct {
 	UpdatedAtUTC time.Time `json:"updated_at_utc"`
 }
 
+func saveTrainingRunCheckpoint(run TrainingRun) (string, error) {
+	if run.NextStep == 0 || run.CompletedSteps == 0 {
+		return "", errors.New("cannot checkpoint an uncommitted training run")
+	}
+	samplesPerEpoch := uint64(len(run.Tokens)-1)
+	if samplesPerEpoch == 0 || run.CompletedSteps > trainingcore.MaxDataCursor/samplesPerEpoch {
+		return "", errors.New("training data cursor exceeds the supported checkpoint range")
+	}
+	runHash := sha256.Sum256([]byte(run.RunID))
+	name := fmt.Sprintf("tiny-byte-lm-%s-step-%d.hcc", hex.EncodeToString(runHash[:8]), run.CompletedSteps)
+	checkpoint := trainingcore.Checkpoint{
+		FormatVersion: trainingcore.CheckpointFormatVersion,
+		RunID: run.RunID,
+		CommittedStep: run.CompletedSteps,
+		Model: run.Model,
+		ModelSHA256: run.ModelSHA256,
+		DatasetSHA256: run.DatasetSHA256,
+		TokenizerSHA256: run.TokenizerSHA256,
+		RunnerVersion: trainingcore.TinyByteLMRunnerVersion,
+		WorldSize: run.WorldSize,
+		RandomSeed: run.RandomSeed,
+		DataCursor: run.CompletedSteps * samplesPerEpoch,
+		Optimizer: trainingcore.OptimizerState{Kind:"sgd", LearningRate:defaultTrainingLearningRate, MaxGradientNorm:defaultTrainingGradientNorm},
+	}
+	store, err := artifactstore.NewForCurrentUser()
+	if err != nil { return "", fmt.Errorf("open local checkpoint artifact store: %w",err) }
+	manifest, err := trainingcore.SaveCheckpointArtifact(store,"local",name,artifactstore.VisibilityCluster,checkpoint)
+	if err != nil { return "", fmt.Errorf("save committed model checkpoint: %w",err) }
+	return manifest.SHA256,nil
+}
+
 func summarizeTrainingRun(run TrainingRun) TrainingRunSummary {
 	return TrainingRunSummary{
 		RunID: run.RunID, Status: run.Status, WorldSize: run.WorldSize,
 		NextStep: run.NextStep, CompletedSteps: run.CompletedSteps,
-		ModelSHA256: run.ModelSHA256, DatasetSHA256: run.DatasetSHA256,
+		ModelSHA256: run.ModelSHA256, CheckpointSHA256: run.CheckpointSHA256, DatasetSHA256: run.DatasetSHA256,
 		LastLoss: run.LastLoss, LastGradientNorm: run.LastGradientNorm,
 		CurrentBatchID: run.CurrentBatchID, LastError: run.LastError,
 		CreatedAtUTC: run.CreatedAtUTC, UpdatedAtUTC: run.UpdatedAtUTC,
@@ -272,6 +306,10 @@ func (a *Authority) commitTrainingBatchLocked(batchID string) error {
 	run.ModelSHA256 = modelSHA
 	run.LastLoss = aggregated.Loss
 	run.LastGradientNorm = gradientNorm
+	if a.checkpointSaver == nil { return errors.New("training checkpoint persistence is not configured") }
+	checkpointSHA, err := a.checkpointSaver(run)
+	if err != nil { return err }
+	run.CheckpointSHA256 = checkpointSHA
 	run.Status = trainingRunReady
 	run.CurrentBatchID = ""
 	run.LastError = ""
