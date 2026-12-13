@@ -463,15 +463,22 @@ func SummarizeMatrixBatches(tasks []Task) []MatrixBatchSummary {
 					break
 				}
 				start, end, boundsErr := matrixBounds(payload)
-				if boundsErr != nil || start != nextRow || output.Size != first.Size ||
-					output.RowStart != start || output.RowEnd != end ||
-					len(output.Values) != (end-start)*first.Size {
+				if boundsErr != nil || start != nextRow || payload.Size != first.Size || payload.Seed != first.Seed ||
+					output.Size != first.Size || output.RowStart != start || output.RowEnd != end ||
+					len(output.Values) != (end-start)*first.Size || !output.Verified {
 					valid = false
 					break
 				}
+				shardHash := sha256.New()
 				for _, value := range output.Values {
 					binary.LittleEndian.PutUint64(encoded[:], value)
+					_, _ = shardHash.Write(encoded[:])
 					_, _ = hash.Write(encoded[:])
+				}
+				if output.SHA256 != hex.EncodeToString(shardHash.Sum(nil)) ||
+					output.Operations != uint64(end-start)*uint64(first.Size)*uint64(2*first.Size-1) {
+					valid = false
+					break
 				}
 				nextRow = end
 				summary.Operations += output.Operations
