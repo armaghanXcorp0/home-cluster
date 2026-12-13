@@ -277,6 +277,7 @@ fn valid_artifact_path(path: &str) -> bool {
 
 fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
     let allowed = path == "/v1/compute/policy"
+        || path == "/v1/training/runtime"
         || path == "/v1/tasks"
         || path.strip_prefix("/v1/tasks/").map(|tail| {
             let parts: Vec<&str> = tail.split('/').collect();
@@ -288,7 +289,9 @@ fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<V
     if !allowed {
         return Err("Invalid local workload or artifact request path.".to_string());
     }
-    let timeout = if path.contains("/publish") || path.contains("/sync") || path.contains("/complete") {
+    let timeout = if path == "/v1/training/runtime" {
+        Duration::from_secs(25)
+    } else if path.contains("/publish") || path.contains("/sync") || path.contains("/complete") {
         Duration::from_secs(20 * 60)
     } else {
         Duration::from_secs(8)
@@ -564,6 +567,11 @@ fn delete_artifact(artifact_id: String) -> Result<Value, String> {
         &format!("/v1/artifacts/{artifact_id}/delete"),
         None,
     )
+}
+
+#[tauri::command]
+fn get_training_runtime() -> Result<Value, String> {
+    workload_request(Method::GET, "/v1/training/runtime", None)
 }
 
 #[tauri::command]
@@ -941,6 +949,7 @@ fn main() {
             get_resource_sharing_state,
             set_resource_sharing_enabled,
             get_compute_policy,
+            get_training_runtime,
             set_compute_policy,
             list_workload_tasks,
             create_matrix_workload,
