@@ -151,7 +151,7 @@ type Authority struct {
 	controllerComputePolicySet bool
 	trainingRuns map[string]TrainingRun
 	checkpointSaver func(TrainingRun) (string, error)
-	controllerWorkerAvailable func() bool
+	controllerWorkerAvailable bool
 	statePath      string
 	now            func() time.Time
 }
@@ -186,7 +186,7 @@ func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
 		computePolicies: make(map[string]workload.Policy),
 		trainingRuns: make(map[string]TrainingRun),
 		checkpointSaver: saveTrainingRunCheckpoint,
-		controllerWorkerAvailable: func() bool { return workerprocess.Availability().Available },
+		controllerWorkerAvailable: workerprocess.Availability().Available,
 		now:            time.Now,
 	}
 }
