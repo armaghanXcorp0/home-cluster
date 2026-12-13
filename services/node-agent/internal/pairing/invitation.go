@@ -1,6 +1,8 @@
 package pairing
 
 import (
+	"fmt"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -668,6 +670,36 @@ func (a *Authority) CreateMatrixBatch(size int, seed int64) ([]workload.Task, er
 		return nil, fmt.Errorf("persist matrix workload batch: %w", err)
 	}
 	return tasks, nil
+}
+
+func (a *Authority) CreateTinyByteLMGradientBatch(runID string, step uint64, model trainingcore.Model, tokens []byte, worldSize int) ([]workload.Task, error) {
+	tasks, err := workload.NewTinyByteLMGradientBatch(runID, step, model, tokens, worldSize, a.now())
+	if err != nil { return nil, err }
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	active := 0
+	for _, item := range a.workloadTasks {
+		if item.Status == workload.StatusQueued || item.Status == workload.StatusRunning || item.Status == workload.StatusCancelRequested { active++ }
+	}
+	if active+len(tasks) > 256 { return nil, errors.New("the cluster workload queue does not have enough free slots for this training step") }
+	needed := len(a.workloadTasks)+len(tasks)-workload.MaxTaskHistory
+	pruned := make(map[string]workload.Task)
+	if needed > 0 {
+		terminal := make([]workload.Task,0,len(a.workloadTasks))
+		for _, item := range a.workloadTasks {
+			if item.Status == workload.StatusCompleted || item.Status == workload.StatusFailed || item.Status == workload.StatusCancelled { terminal=append(terminal,item) }
+		}
+		sort.Slice(terminal,func(i,j int)bool{return terminal[i].CreatedAtUTC.Before(terminal[j].CreatedAtUTC)})
+		if len(terminal)<needed { return nil,errors.New("workload history is full; cannot add training step") }
+		for _,item:=range terminal[:needed] { pruned[item.ID]=item; delete(a.workloadTasks,item.ID) }
+	}
+	for _,task:=range tasks { a.workloadTasks[task.ID]=task }
+	if err:=a.saveLocked(); err!=nil {
+		for _,task:=range tasks { delete(a.workloadTasks,task.ID) }
+		for id,old:=range pruned { a.workloadTasks[id]=old }
+		return nil,fmt.Errorf("persist tiny byte LM training step: %w",err)
+	}
+	return tasks,nil
 }
 
 func (a *Authority) ListWorkloadBatches() []workload.MatrixBatchSummary {
