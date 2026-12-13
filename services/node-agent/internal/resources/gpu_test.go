@@ -33,6 +33,14 @@ func TestParseNvidiaSMIOutputIncludesReliableVRAMAndDriver(t *testing.T) {
 	if device.TemperatureCelsius == nil || *device.TemperatureCelsius != 62 { t.Fatalf("GPU temperature was not parsed: %+v", device) }
 }
 
+func TestParseNvidiaSMIOutputOmitsUnavailableMetrics(t *testing.T) {
+	got := parseNvidiaSMIOutput("GeForce GTX 1080, 00000000:01:00.0, 8192, N/A, 555.42.02, N/A, N/A\n")
+	if len(got) != 1 { t.Fatalf("detected %d NVIDIA adapters, want 1", len(got)) }
+	if got[0].VRAMTotalBytes == 0 || got[0].VRAMUsedBytes != nil || got[0].UtilizationPercent != nil || got[0].TemperatureCelsius != nil {
+		t.Fatalf("unknown metrics should be omitted, got %+v", got[0])
+	}
+}
+
 func TestMergeNvidiaInventoryPrefersNvidiaSMIEnrichment(t *testing.T) {
 	base := []GPUDevice{{Name:"NVIDIA adapter", Vendor:"NVIDIA"}, {Name:"AMD adapter", Vendor:"AMD"}}
 	nvidia := []GPUDevice{{Name:"GeForce RTX", Vendor:"NVIDIA", VRAMTotalBytes:16}}
