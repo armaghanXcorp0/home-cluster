@@ -288,7 +288,7 @@ fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<V
     if !allowed {
         return Err("Invalid local workload or artifact request path.".to_string());
     }
-    let timeout = if path.contains("/publish") || path.contains("/sync") {
+    let timeout = if path.contains("/publish") || path.contains("/sync") || path.contains("/complete") {
         Duration::from_secs(180)
     } else {
         Duration::from_secs(8)
