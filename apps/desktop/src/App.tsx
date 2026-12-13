@@ -752,6 +752,9 @@ function App() {
   };
 
   const reportingMembers = clusterMembers.filter((device) => device.status === "active" && device.resource_snapshot);
+  const trainingByteCount = new TextEncoder().encode(trainingText).length;
+  const maxTrainingWorkers = Math.max(1, Math.min(onlineTrainingWorkers || 1, trainingByteCount - 1));
+  const trainingRunIdBytes = new TextEncoder().encode(trainingRunId).length;
   const goHome = () => setScreen("overview");
   const openResources = () => {
     setResourceError("");
@@ -1388,11 +1391,11 @@ function App() {
               </label>
               <label className="workload-form-field" htmlFor="training-world-size">
                 <span>Worker shards</span>
-                <input id="training-world-size" className="workload-input" type="number" min={1} value={trainingWorldSize} max={Math.max(1, onlineTrainingWorkers)} onChange={(event) => setTrainingWorldSize(Math.max(1, Math.min(Math.max(1, onlineTrainingWorkers), Number(event.target.value) || 1)))} />
+                <input id="training-world-size" className="workload-input" type="number" min={1} value={trainingWorldSize} max={maxTrainingWorkers} onChange={(event) => setTrainingWorldSize(Math.max(1, Math.min(maxTrainingWorkers, Number(event.target.value) || 1)))} />
                 <small>One gradient rank per online opted-in computer. Each computer keeps its own full model replica; RAM is not pooled.</small>
               </label>
               <div className="workload-action-row">
-                <button className="button button--primary" disabled={workloadBusy || new TextEncoder().encode(trainingText).length < 2 || new TextEncoder().encode(trainingText).length > 16384 || !trainingRunId.trim() || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers} onClick={() => void createTinyLMTrainingStep()}>{workloadBusy ? "Submitting…" : "Queue training step"}</button>
+                <button className="button button--primary" disabled={workloadBusy || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingRunId.trim() || trainingRunIdBytes > 128 || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers || trainingWorldSize > trainingByteCount - 1} onClick={() => void createTinyLMTrainingStep()}>{workloadBusy ? "Submitting…" : "Queue training step"}</button>
               </div>
               <p className="resource-note">Experimental CPU-only byte-level bigram reference. Every rank is assigned to a different online opted-in computer, and the controller verifies gradients before applying one global SGD update. The UI queues one step per click; this is not a Transformer, GPU trainer or production LLM.</p>
             </section>
