@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { BrandMark } from "./components/BrandMark";
-import { StatusDot } from "./components/StatusDot";
+import { BrandMark, StatusDot } from "./shared";
 import { formatBytes, formatPercent } from "./lib/format.js";
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
 
