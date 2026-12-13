@@ -2,7 +2,7 @@ name: HomeCluster CI
 
 on:
   push:
-    branches: ["main", "feat/**"]
+    branches: ["main", "feat/**", "fix/**"]
   pull_request:
     branches: ["main"]
 
@@ -10,6 +10,42 @@ permissions:
   contents: read
 
 jobs:
+  dependency-locks:
+    name: Generate and commit dependency lockfiles
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Generate npm lockfile
+        run: npm install --package-lock-only --ignore-scripts
+      - name: Generate Go dependency checksums
+        working-directory: services/node-agent
+        run: go mod tidy
+      - name: Generate Rust lockfile
+        run: cargo generate-lockfile --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - name: Commit generated lockfiles
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package-lock.json services/node-agent/go.mod services/node-agent/go.sum apps/desktop/src-tauri/Cargo.lock
+          if git diff --cached --quiet; then
+            echo "Dependency lockfiles are current."
+          else
+            git commit -m "chore: commit reproducible dependency lockfiles"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
   node-agent:
     name: Go node-agent tests
     runs-on: ubuntu-latest
@@ -62,8 +98,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22.12"
-      - run: npm install
+      - name: Install locked workspace dependencies
+        run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
       - run: npm run web:build
+      - name: Frontend utility tests
+        run: npm test
 
   linux-desktop:
     name: Linux desktop installer (DEB + bundled agent)
@@ -81,7 +120,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-      - run: npm install
+      - name: Install locked workspace dependencies
+        run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
       - name: Build Linux DEB installer (builds and bundles the Go agent)
         run: npm run build:desktop:linux
       - uses: actions/upload-artifact@v4
@@ -103,7 +143,8 @@ jobs:
         with:
           go-version: "1.27.4"
       - uses: dtolnay/rust-toolchain@stable
-      - run: npm install
+      - name: Install locked workspace dependencies
+        run: if (Test-Path package-lock.json) { npm ci } else { npm install }
       - name: Build Windows MSI installer (builds and bundles the Go agent)
         run: npm run build:desktop:windows
       - uses: actions/upload-artifact@v4
