@@ -438,3 +438,28 @@ button:disabled { cursor: not-allowed; }
   .compute-policy-fields, .workload-form-grid { grid-template-columns: 1fr; }
   .workload-create-panel, .workload-queue-panel { padding: 14px; }
 }
+
+
+/* Verified dataset/model/checkpoint artifact workflow */
+.artifact-import-panel, .artifact-list-panel { margin-bottom: 14px; padding: 18px; }
+.artifact-import-panel .panel-heading, .artifact-list-panel .panel-heading { margin-bottom: 12px; }
+.artifact-progress { display: grid; gap: 8px; margin-top: 14px; padding: 12px; border: 1px solid #e5ebf7; border-radius: 9px; background: #f8faff; }
+.artifact-progress > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; color: #52627b; font-size: 9px; }
+.artifact-progress strong { color: #344766; font-size: 10px; }
+.artifact-progress progress { width: 100%; height: 7px; accent-color: #637fe4; }
+.artifact-list { display: flex; flex-direction: column; }
+.artifact-row { min-width: 0; padding: 14px 0; border-top: 1px solid #edf0f5; }
+.artifact-row:first-child { border-top: 0; }
+.artifact-heading { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.artifact-file-icon { display: grid; place-items: center; flex: 0 0 34px; height: 34px; border-radius: 9px; background: #f0f4ff; color: #617bdd; font-size: 17px; }
+.artifact-title { display: grid; gap: 4px; min-width: 0; flex: 1; }
+.artifact-title strong { color: #2f3f5b; font-size: 11px; overflow-wrap: anywhere; }
+.artifact-title span { color: #8b97aa; font-size: 8px; line-height: 1.5; }
+.artifact-digest { display: block; margin: 9px 0 0 45px; overflow-wrap: anywhere; color: #6c7b96; font-size: 8px; user-select: text; }
+.artifact-meta { display: flex; flex-wrap: wrap; gap: 12px; margin: 7px 0 0 45px; color: #919caf; font-size: 8px; }
+.artifact-actions { margin: 10px 0 0 45px; }
+@media (max-width: 700px) {
+  .artifact-import-panel, .artifact-list-panel { padding: 14px; }
+  .artifact-digest, .artifact-meta, .artifact-actions { margin-left: 0; }
+  .artifact-heading { align-items: flex-start; }
+}
