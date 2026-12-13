@@ -214,12 +214,18 @@ func ValidatePayload(kind string, payload json.RawMessage) error {
 }
 
 func EstimatedMemoryBytes(task Task) (uint64, error) {
+	return EstimatedMemoryBytesForWorkers(task, 1)
+}
+
+// EstimatedMemoryBytesForWorkers includes per-thread gradient buffers when
+// a node allocates multiple CPU workers to one local training rank.
+func EstimatedMemoryBytesForWorkers(task Task, workers int) (uint64, error) {
 	if err := ValidatePayload(task.Kind, task.Payload); err != nil {
 		return 0, err
 	}
 	switch task.Kind {
 	case KindTinyByteLMGradient:
-		return estimateTinyByteLMGradientMemory(task.Payload)
+		return estimateTinyByteLMGradientMemory(task.Payload, workers)
 	case KindMatrixMultiply:
 		var input MatrixMultiplyPayload
 		if err := json.Unmarshal(task.Payload, &input); err != nil {
@@ -230,7 +236,6 @@ func EstimatedMemoryBytes(task Task) (uint64, error) {
 			return 0, err
 		}
 		cells := uint64(end-start) * uint64(input.Size)
-		// Account for the shard output and bounded Go runtime overhead.
 		return cells*8 + (8 << 20), nil
 	default:
 		return 0, errors.New("unsupported workload kind")
@@ -268,7 +273,7 @@ func Execute(ctx context.Context, task Task, policy Policy) (json.RawMessage, er
 	if policy.CPUWorkers < 1 || policy.CPUWorkers > 64 {
 		return nil, errors.New("CPU worker limit is invalid")
 	}
-	requiredMemory, err := EstimatedMemoryBytes(task)
+	requiredMemory, err := EstimatedMemoryBytesForWorkers(task, policy.CPUWorkers)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +282,7 @@ func Execute(ctx context.Context, task Task, policy Policy) (json.RawMessage, er
 	}
 	switch task.Kind {
 	case KindTinyByteLMGradient:
-		return executeTinyByteLMGradient(ctx, task.Payload)
+		return executeTinyByteLMGradient(ctx, task.Payload, policy.CPUWorkers)
 	case KindMatrixMultiply:
 		return executeMatrixMultiply(ctx, task.Payload, policy.CPUWorkers)
 	default:
