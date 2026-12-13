@@ -26,6 +26,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/storage"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingruntime"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workerprocess"
 )
@@ -87,6 +88,7 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/resources/sharing", server.handleResourceSharing)
 	mux.HandleFunc("/v1/compute/policy", server.handleComputePolicy)
 	mux.HandleFunc("/v1/training/runtime", server.handleTrainingRuntime)
+	mux.HandleFunc("/v1/training/steps", server.handleTrainingStep)
 	mux.HandleFunc("/v1/tasks", server.handleTasks)
 	mux.HandleFunc("/v1/tasks/", server.handleTask)
 	mux.HandleFunc("/v1/storage/shares", server.handleStorageShares)
@@ -525,6 +527,34 @@ func (s *Server) handleTrainingRuntime(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 21*time.Second)
 	defer cancel()
 	writeJSON(w, trainingruntime.Probe(ctx))
+}
+
+func (s *Server) handleTrainingStep(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { w.Header().Set("Allow", http.MethodPost); http.Error(w,"method not allowed",http.StatusMethodNotAllowed); return }
+	authority, err := s.PairingAuthority()
+	if err != nil { http.Error(w,"create a cluster on this computer before starting training",http.StatusConflict); return }
+	policy, configured := authority.ControllerComputePolicyState()
+	if !configured || !policy.Enabled { http.Error(w,"enable compute sharing on the controller before starting training",http.StatusConflict); return }
+	r.Body = http.MaxBytesReader(w,r.Body,trainingcore.MaxDatasetBytes*2+4096)
+	decoder:=json.NewDecoder(r.Body); decoder.DisallowUnknownFields()
+	var request struct {
+		RunID string `json:"run_id"`
+		Step uint64 `json:"step"`
+		Seed int64 `json:"seed"`
+		WorldSize int `json:"world_size"`
+		Tokens []byte `json:"tokens"`
+	}
+	if err:=decoder.Decode(&request); err!=nil { http.Error(w,"invalid training step request",http.StatusBadRequest); return }
+	if err:=decoder.Decode(&struct{}{}); err!=io.EOF { http.Error(w,"training request must contain one JSON object",http.StatusBadRequest); return }
+	model:=trainingcore.NewModel(request.Seed)
+	tasks,err:=authority.CreateTinyByteLMGradientBatch(request.RunID,request.Step,model,request.Tokens,request.WorldSize)
+	if err!=nil { http.Error(w,err.Error(),http.StatusBadRequest); return }
+	w.WriteHeader(http.StatusAccepted)
+	writeJSON(w,map[string]any{"run_id":request.RunID,"step":request.Step,"model_sha256":mustTrainingModelDigest(model),"batch_id":tasks[0].BatchID,"shard_count":len(tasks),"tasks":tasks})
+}
+
+func mustTrainingModelDigest(model trainingcore.Model) string {
+	digest,err:=trainingcore.ModelDigest(model); if err!=nil { return "" }; return digest
 }
 
 func (s *Server) handleComputePolicy(w http.ResponseWriter, r *http.Request) {
