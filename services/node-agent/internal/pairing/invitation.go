@@ -559,9 +559,7 @@ func (a *Authority) SaveResourceSnapshot(deviceID string, snapshot resources.Sna
 	}
 	previous, hadPrevious := a.resourceSnapshots[deviceID]
 	a.resourceSnapshots[deviceID] = snapshot
-	if !isController {
-		a.lastSeen[deviceID] = a.now().UTC()
-	}
+	a.lastSeen[deviceID] = a.now().UTC()
 	if err := a.saveLocked(); err != nil {
 		if hadPrevious { a.resourceSnapshots[deviceID] = previous } else { delete(a.resourceSnapshots, deviceID) }
 		return fmt.Errorf("persist member resource report: %w", err)
@@ -899,7 +897,9 @@ func (a *Authority) completeWorkloadTask(deviceID string, isController bool, tas
 	}
 	previous := a.workloadTasks[taskID]
 	a.workloadTasks[taskID] = task
-	a.lastSeen[deviceID] = a.now().UTC()
+	if !isController {
+		a.lastSeen[deviceID] = a.now().UTC()
+	}
 	if err := a.saveLocked(); err != nil {
 		a.workloadTasks[taskID] = previous
 		return fmt.Errorf("persist workload completion: %w", err)
