@@ -89,6 +89,7 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/compute/policy", server.handleComputePolicy)
 	mux.HandleFunc("/v1/training/runtime", server.handleTrainingRuntime)
 	mux.HandleFunc("/v1/training/steps", server.handleTrainingStep)
+	mux.HandleFunc("/v1/training/runs", server.handleTrainingRuns)
 	mux.HandleFunc("/v1/tasks", server.handleTasks)
 	mux.HandleFunc("/v1/tasks/", server.handleTask)
 	mux.HandleFunc("/v1/storage/shares", server.handleStorageShares)
@@ -539,22 +540,23 @@ func (s *Server) handleTrainingStep(w http.ResponseWriter, r *http.Request) {
 	decoder:=json.NewDecoder(r.Body); decoder.DisallowUnknownFields()
 	var request struct {
 		RunID string `json:"run_id"`
-		Step uint64 `json:"step"`
 		Seed int64 `json:"seed"`
 		WorldSize int `json:"world_size"`
 		Text string `json:"text"`
 	}
 	if err:=decoder.Decode(&request); err!=nil { http.Error(w,"invalid training step request",http.StatusBadRequest); return }
 	if err:=decoder.Decode(&struct{}{}); err!=io.EOF { http.Error(w,"training request must contain one JSON object",http.StatusBadRequest); return }
-	model:=trainingcore.NewModel(request.Seed)
-	tasks,err:=authority.CreateTinyByteLMGradientBatch(request.RunID,request.Step,model,[]byte(request.Text),request.WorldSize)
+	run, tasks, err := authority.QueueTinyByteLMTrainingStep(request.RunID,request.Seed,[]byte(request.Text),request.WorldSize)
 	if err!=nil { http.Error(w,err.Error(),http.StatusBadRequest); return }
 	w.WriteHeader(http.StatusAccepted)
-	writeJSON(w,map[string]any{"run_id":request.RunID,"step":request.Step,"model_sha256":mustTrainingModelDigest(model),"batch_id":tasks[0].BatchID,"shard_count":len(tasks),"tasks":tasks})
+	writeJSON(w,map[string]any{"run":run,"batch_id":run.CurrentBatchID,"shard_count":len(tasks),"tasks":tasks})
 }
 
-func mustTrainingModelDigest(model trainingcore.Model) string {
-	digest,err:=trainingcore.ModelDigest(model); if err!=nil { return "" }; return digest
+func (s *Server) handleTrainingRuns(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet { w.Header().Set("Allow",http.MethodGet); http.Error(w,"method not allowed",http.StatusMethodNotAllowed); return }
+	authority, err := s.PairingAuthority()
+	if err != nil { http.Error(w,"create a cluster on this computer before viewing training runs",http.StatusConflict); return }
+	writeJSON(w,map[string]any{"runs":authority.ListTrainingRuns()})
 }
 
 func (s *Server) handleComputePolicy(w http.ResponseWriter, r *http.Request) {
