@@ -248,6 +248,7 @@ func (a *Authority) QueueTinyByteLMTrainingStep(runID string, seed int64, tokens
 
 	// Keep the persisted state bounded. Only non-running runs are eligible for
 	// pruning, and their task records have already reached terminal states.
+	prunedRuns := make(map[string]TrainingRun)
 	if len(a.trainingRuns) > maxPersistedTrainingRuns {
 		oldest := make([]TrainingRun, 0, len(a.trainingRuns))
 		for id, old := range a.trainingRuns {
@@ -258,6 +259,7 @@ func (a *Authority) QueueTinyByteLMTrainingStep(runID string, seed int64, tokens
 		sort.Slice(oldest, func(i, j int) bool { return oldest[i].UpdatedAtUTC.Before(oldest[j].UpdatedAtUTC) })
 		for _, old := range oldest {
 			if len(a.trainingRuns) <= maxPersistedTrainingRuns { break }
+			prunedRuns[old.RunID] = old
 			delete(a.trainingRuns, old.RunID)
 		}
 	}
@@ -265,6 +267,7 @@ func (a *Authority) QueueTinyByteLMTrainingStep(runID string, seed int64, tokens
 		for _, task := range tasks { delete(a.workloadTasks, task.ID) }
 		for id, old := range prunedTasks { a.workloadTasks[id] = old }
 		if hadPreviousRun { a.trainingRuns[runID] = previousRun } else { delete(a.trainingRuns, runID) }
+		for id, old := range prunedRuns { a.trainingRuns[id] = old }
 		return TrainingRunSummary{}, nil, fmt.Errorf("persist training run and gradient batch: %w", err)
 	}
 	return summarizeTrainingRun(run), tasks, nil
