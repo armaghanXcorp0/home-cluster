@@ -44,6 +44,14 @@ func (b *cappedBuffer) Write(value []byte) (int, error) {
 }
 
 func platformAvailability() LimitsAvailability {
+	controllers, controllerErr := os.ReadFile("/sys/fs/cgroup/cgroup.controllers")
+	if controllerErr != nil || !hasRequiredCgroupControllers(string(controllers)) {
+		return LimitsAvailability{
+			Available: false,
+			Backend:   "systemd cgroup v2 scope",
+			Note:      "a unified cgroup v2 hierarchy with both cpu and memory controllers is required; workloads are not started without it",
+		}
+	}
 	systemdRun, runErr := exec.LookPath("systemd-run")
 	systemctl, ctlErr := exec.LookPath("systemctl")
 	if runErr != nil || ctlErr != nil {
@@ -68,6 +76,19 @@ func platformAvailability() LimitsAvailability {
 		Backend:   "systemd cgroup v2 scope",
 		Note:      "each workload runs in a transient systemd scope with CPUQuota and MemoryMax; the scope is rejected if the kernel cannot apply either limit",
 	}
+}
+
+func hasRequiredCgroupControllers(raw string) bool {
+	foundCPU, foundMemory := false, false
+	for _, controller := range strings.Fields(raw) {
+		switch controller {
+		case "cpu":
+			foundCPU = true
+		case "memory":
+			foundMemory = true
+		}
+	}
+	return foundCPU && foundMemory
 }
 
 func buildSystemdRunArgs(executable, unit string, policy workload.Policy) []string {
