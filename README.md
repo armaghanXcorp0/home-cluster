@@ -16,7 +16,7 @@ The main branch contains the Phase 1 foundation and audit fixes. The distributed
 
 The distributed CPU prototype runs each built-in task in an isolated worker process. Linux uses a transient systemd scope with cgroup v2 CPUQuota and MemoryMax; Windows uses a Job Object with a CPU hard cap, process-memory ceiling, single-process limit and kill-on-close. A task starts only after the OS accepts its limits; an unavailable or rejected backend fails closed. Physical two-computer acceptance testing is still outstanding, including confirmation that the target Pop!_OS user session grants the required systemd controllers and that Windows Job Object limits behave as expected. Windows NTFS ACL behavior, sign-in startup behavior and reconnect/firewall edge cases also need real-device verification. A member can explicitly leave through an mTLS-authenticated controller revocation; an explicit pinned-controller rejection retires the matching protected local membership.
 
-Not implemented: AMD telemetry where a compatible vendor tool is unavailable, GPU task execution, content-addressed model/checkpoint transfer, distributed model training/gradient synchronization, arbitrary remote shell, storage replication, and controller failover. CPU/RAM limits apply to HomeCluster's isolated task process only; they do not throttle other apps or reserve the machine's remaining RAM. NVIDIA utilization/temperature/VRAM telemetry is hardware monitoring only, not GPU execution. No fake device metrics are displayed.
+The Artifacts screen can import a dataset, model-weight file or checkpoint through the native desktop file picker, hash it in bounded 1 MiB chunks, and stage it in the current user's private artifact store. A user can publish an artifact to the paired controller or download a visible artifact from the controller. Peer transfer uses the existing pinned mTLS member identity; chunk and whole-file SHA-256 checks are repeated before an artifact is marked complete. Each file is limited to 1 GiB, with a 2 GiB per-node store quota and explicit owner-only or cluster-visible permissions. Identical completed cluster-visible content is deduplicated without changing its original owner. The distributed LLM training engine is not implemented yet. Its security and execution architecture is documented in [the training engine design](docs/DISTRIBUTED-TRAINING-ENGINE-DESIGN.md): PyTorch is the initial framework candidate, but direct unencrypted distributed collectives are prohibited; the first trainer must use the existing mTLS transport for gradient exchange. AMD GPU execution, model/tensor parallelism, gradient synchronization, optimizer distribution and checkpoint recovery remain future implementation milestones. Also not implemented: arbitrary remote shell, storage replication and controller failover. CPU/RAM limits apply to HomeCluster's isolated task process only; they do not throttle other apps or reserve the machine's remaining RAM. NVIDIA utilization/temperature/VRAM telemetry is hardware monitoring only, not GPU execution. No fake device metrics are displayed.
 
 ## Layout
 
@@ -29,7 +29,7 @@ Not implemented: AMD telemetry where a compatible vendor tool is unavailable, GP
 - `docs/AGENT-SERVICE.md` — Bundled agent and optional service lifecycle.
 - `docs/DEVELOPMENT-SETUP.md` — Developer prerequisites.
 - docs/ARCHITECTURE-AS-BUILT.md — Implemented architecture and boundaries.
-- docs/DISTRIBUTED-COMPUTE-ROADMAP.md — Authenticated distributed workloads and LLM training roadmap.
+- docs/DISTRIBUTED-COMPUTE-ROADMAP.md — Authenticated distributed workloads and LLM training roadmap.\n- docs/DISTRIBUTED-TRAINING-ENGINE-DESIGN.md — Secure PyTorch-based training architecture, transport decision and acceptance milestones.
 - docs/WORKLOAD-QUEUE-PROTOTYPE.md — How to opt in and validate the first CPU worker workflow.
 - docs/PHYSICAL-ACCEPTANCE-REPORT.md — Real-device test evidence template.
 - tests/ — Automated tests for pure frontend helpers.
@@ -67,4 +67,4 @@ The local API binds only to `127.0.0.1:38291` and requires the generated per-use
 - CPU, RAM and GPU remain per-device; they are not transparently pooled.
 - Mark a feature complete only after builds and relevant physical Windows/Linux acceptance tests pass.
 
-The current distributed-worker implementation is on feat/distributed-worker-prototype pending CI and review. Do not treat successful software CI as a substitute for physical multi-device testing documented in docs/.
+The content-addressed artifact transfer implementation is on feat/content-addressed-artifact-transfer pending CI and review. Do not treat successful software CI as a substitute for physical multi-device testing documented in docs/.

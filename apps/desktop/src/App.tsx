@@ -4,7 +4,7 @@ import { BrandMark, StatusDot } from "./shared";
 import { formatBytes, formatPercent } from "./lib/format.js";
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
 
-type Screen = "overview" | "create" | "join" | "devices" | "resources" | "workloads";
+type Screen = "overview" | "create" | "join" | "devices" | "resources" | "storage" | "workloads";
 type GPUDevice = { name: string; vendor: string; device_id?: string; bus_id?: string; driver?: string; driver_version?: string; vram_total_bytes?: number; vram_used_bytes?: number; utilization_percent?: number; temperature_celsius?: number; detection_source: string };
 type ResourceSnapshot = {
   collected_at_utc: string;
@@ -53,6 +53,28 @@ type WorkloadTask = {
   result?: { size: number; row_start: number; row_end: number; sha256: string; operations: number; verified: boolean };
   error?: string;
 };
+type ArtifactKind = "dataset" | "model" | "checkpoint";
+type ArtifactVisibility = "private" | "cluster";
+type ArtifactManifest = {
+  sha256: string;
+  name: string;
+  kind: ArtifactKind;
+  visibility: ArtifactVisibility;
+  size_bytes: number;
+  chunk_sha256: string[];
+  chunk_size: number;
+  owner_device_id: string;
+  created_at_utc: string;
+  completed_at_utc?: string;
+  complete: boolean;
+};
+type ArtifactProgress = {
+  artifact_id: string;
+  uploaded_chunks: number;
+  total_chunks: number;
+  phase: string;
+};
+
 type MatrixBatchSummary = {
   batch_id: string;
   size: number;
@@ -121,6 +143,15 @@ function App() {
   const [workloadError, setWorkloadError] = useState("");
   const [matrixSize, setMatrixSize] = useState(32);
   const [matrixSeed, setMatrixSeed] = useState(42);
+  const [artifacts, setArtifacts] = useState<ArtifactManifest[]>([]);
+  const [remoteArtifacts, setRemoteArtifacts] = useState<ArtifactManifest[]>([]);
+  const [artifactLoading, setArtifactLoading] = useState(false);
+  const [remoteArtifactLoading, setRemoteArtifactLoading] = useState(false);
+  const [artifactBusy, setArtifactBusy] = useState(false);
+  const [artifactError, setArtifactError] = useState("");
+  const [artifactKind, setArtifactKind] = useState<ArtifactKind>("dataset");
+  const [artifactVisibility, setArtifactVisibility] = useState<ArtifactVisibility>("cluster");
+  const [artifactProgress, setArtifactProgress] = useState<ArtifactProgress | null>(null);
 
   const refreshComputePolicy = useCallback(async () => {
     try {
@@ -147,6 +178,99 @@ function App() {
       setWorkloadError(typeof error === "string" ? error : "Could not load the cluster workload queue.");
     } finally {
       setWorkloadLoading(false);
+    }
+  };
+
+  const refreshArtifacts = useCallback(async () => {
+    if (agentState !== "connected") return;
+    setArtifactLoading(true);
+    try {
+      const response = await invoke<{ artifacts: ArtifactManifest[] }>("list_artifacts");
+      setArtifacts(response.artifacts ?? []);
+      setArtifactError("");
+    } catch (error) {
+      setArtifactError(typeof error === "string" ? error : "Could not load local artifacts.");
+    } finally {
+      setArtifactLoading(false);
+    }
+  }, [agentState]);
+
+  const refreshRemoteArtifacts = useCallback(async () => {
+    if (agentState !== "connected" || !resourceSharingIsMember) {
+      setRemoteArtifacts([]);
+      return;
+    }
+    setRemoteArtifactLoading(true);
+    try {
+      const response = await invoke<{ artifacts: ArtifactManifest[] }>("list_remote_artifacts");
+      setRemoteArtifacts(response.artifacts ?? []);
+    } catch (error) {
+      setArtifactError(typeof error === "string" ? error : "Could not reach the paired controller's artifact catalog.");
+    } finally {
+      setRemoteArtifactLoading(false);
+    }
+  }, [agentState, resourceSharingIsMember]);
+
+  const stageArtifact = async () => {
+    setArtifactBusy(true);
+    setArtifactError("");
+    setArtifactProgress(null);
+    try {
+      const selectedPath = await invoke<string | null>("pick_artifact_file");
+      if (!selectedPath) return;
+      await invoke<ArtifactManifest>("stage_artifact_file", {
+        filePath: selectedPath,
+        kind: artifactKind,
+        visibility: artifactVisibility
+      });
+      await refreshArtifacts();
+    } catch (error) {
+      setArtifactError(typeof error === "string" ? error : "Could not import this file into HomeCluster.");
+    } finally {
+      setArtifactBusy(false);
+      setArtifactProgress(null);
+    }
+  };
+
+  const publishArtifact = async (artifactId: string) => {
+    setArtifactBusy(true);
+    setArtifactError("");
+    try {
+      await invoke<ArtifactManifest>("publish_artifact", { artifactId });
+      await refreshArtifacts();
+      await refreshRemoteArtifacts();
+    } catch (error) {
+      setArtifactError(typeof error === "string" ? error : "Could not publish this artifact to the controller.");
+    } finally {
+      setArtifactBusy(false);
+    }
+  };
+
+  const syncArtifact = async (artifactId: string) => {
+    setArtifactBusy(true);
+    setArtifactError("");
+    try {
+      await invoke<ArtifactManifest>("sync_artifact", { artifactId });
+      await refreshArtifacts();
+      await refreshRemoteArtifacts();
+    } catch (error) {
+      setArtifactError(typeof error === "string" ? error : "Could not download and verify this artifact.");
+    } finally {
+      setArtifactBusy(false);
+    }
+  };
+
+  const removeArtifact = async (artifactId: string) => {
+    if (!window.confirm("Delete this local artifact? This does not delete a copy already published on another computer.")) return;
+    setArtifactBusy(true);
+    setArtifactError("");
+    try {
+      await invoke("delete_artifact", { artifactId });
+      await refreshArtifacts();
+    } catch (error) {
+      setArtifactError(typeof error === "string" ? error : "Could not delete this local artifact.");
+    } finally {
+      setArtifactBusy(false);
     }
   };
 
@@ -189,6 +313,34 @@ function App() {
     const timer = window.setInterval(() => void refreshResources(), 5000);
     return () => window.clearInterval(timer);
   }, [screen, refreshResources]);
+
+  useEffect(() => {
+    if (screen !== "storage") return;
+    void refreshArtifacts();
+    void refreshRemoteArtifacts();
+    const timer = window.setInterval(() => {
+      void refreshArtifacts();
+      void refreshRemoteArtifacts();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [screen, refreshArtifacts, refreshRemoteArtifacts]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<ArtifactProgress>("artifact-progress", (event) => {
+        setArtifactProgress(event.payload);
+      })
+    ).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (screen !== "workloads") return;
@@ -495,6 +647,10 @@ function App() {
     void refreshComputePolicy();
     setScreen("resources");
   };
+  const openStorage = () => {
+    setArtifactError("");
+    setScreen("storage");
+  };
   const openWorkloads = () => {
     setWorkloadError("");
     setScreen("workloads");
@@ -525,10 +681,9 @@ function App() {
             <span className="nav-icon">◫</span>
             <span>Resources</span>
           </button>
-          <button className="nav-item" disabled title="Storage management is planned for a later Phase 1 milestone">
+          <button className={screen === "storage" ? "nav-item nav-item--active" : "nav-item"} disabled={agentState !== "connected"} onClick={openStorage} title={agentState !== "connected" ? "Connect the local agent first" : "Manage datasets, model files and checkpoints"} >
             <span className="nav-icon">▤</span>
-            <span>Storage</span>
-            <span className="nav-soon">SOON</span>
+            <span>Artifacts</span>
           </button>
           <button className={screen === "workloads" ? "nav-item nav-item--active" : "nav-item"} disabled={!clusterState?.configured || agentState !== "connected"} onClick={openWorkloads} title={!clusterState?.configured ? "Create a cluster first" : "Manage the cluster workload queue"}>
             <span className="nav-icon">◈</span>
@@ -556,7 +711,7 @@ function App() {
           <div className="breadcrumb">
             <span>HomeCluster</span>
             <span className="breadcrumb-separator">/</span>
-            <strong>{screen === "overview" ? "Overview" : screen === "create" ? "Create a cluster" : screen === "join" ? "Join a cluster" : screen === "resources" ? "Resources" : screen === "workloads" ? "Workloads" : "My computers"}</strong>
+            <strong>{screen === "overview" ? "Overview" : screen === "create" ? "Create a cluster" : screen === "join" ? "Join a cluster" : screen === "resources" ? "Resources" : screen === "storage" ? "Artifacts" : screen === "workloads" ? "Workloads" : "My computers"}</strong>
           </div>
           <div className="topbar-right">
             <span className="network-label"><span className="network-pulse" /> DESKTOP · LOCAL-FIRST</span>
@@ -916,6 +1071,125 @@ function App() {
           </div>
         )}
 
+
+        {screen === "storage" && (
+          <div className="page-content flow-content workloads-content">
+            <button className="back-link" onClick={goHome}>← Back to overview</button>
+            <div className="flow-header">
+              <div className="eyebrow">DATASETS · MODELS · CHECKPOINTS</div>
+              <h1>Cluster artifacts.</h1>
+              <p>Import training files on this computer, verify them in small chunks, and share or retrieve them through your paired controller.</p>
+            </div>
+
+            <section className="panel artifact-import-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">LOCAL FILE IMPORT</div><h2>Add a dataset or model file</h2></div>
+                <span className="step-count">Up to 1 GiB per file</span>
+              </div>
+              <div className="workload-form-grid">
+                <label className="workload-form-field" htmlFor="artifact-kind">
+                  <span>File type</span>
+                  <select id="artifact-kind" className="workload-input" value={artifactKind} onChange={(event) => setArtifactKind(event.target.value as ArtifactKind)}>
+                    <option value="dataset">Dataset</option>
+                    <option value="model">Model weights</option>
+                    <option value="checkpoint">Training checkpoint</option>
+                  </select>
+                  <small>Used for organization only. It does not execute the selected file.</small>
+                </label>
+                <label className="workload-form-field" htmlFor="artifact-visibility">
+                  <span>Who can read it?</span>
+                  <select id="artifact-visibility" className="workload-input" value={artifactVisibility} onChange={(event) => setArtifactVisibility(event.target.value as ArtifactVisibility)}>
+                    <option value="cluster">Approved cluster members</option>
+                    <option value="private">Only this computer</option>
+                  </select>
+                  <small>Private artifacts stay local until you choose to share a copy.</small>
+                </label>
+              </div>
+              <div className="workload-action-row">
+                <button className="button button--primary" disabled={artifactBusy} onClick={() => void stageArtifact()}>{artifactBusy ? "Importing…" : "Choose file and import"}</button>
+                <button className="button button--secondary" disabled={artifactLoading || artifactBusy} onClick={() => void refreshArtifacts()}>{artifactLoading ? "Refreshing…" : "Refresh local files"}</button>
+              </div>
+              {artifactProgress && (
+                <div className="artifact-progress" role="status">
+                  <div><strong>{artifactProgress.phase === "complete" ? "File verified" : "Verifying and importing file"}</strong><span>{artifactProgress.uploaded_chunks.toLocaleString()} / {artifactProgress.total_chunks.toLocaleString()} chunks</span></div>
+                  <progress max={artifactProgress.total_chunks || 1} value={artifactProgress.uploaded_chunks} />
+                </div>
+              )}
+              <p className="resource-note">Files are hashed twice and uploaded one 1 MiB chunk at a time. HomeCluster rejects changed or damaged chunks. The current per-file limit is 1 GiB and the local artifact store is limited to 2 GiB.</p>
+            </section>
+
+            {artifactError && <div className="pairing-error" role="alert">{artifactError}</div>}
+
+            <section className="panel artifact-list-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">THIS COMPUTER</div><h2>Local artifacts</h2></div>
+                <span className="step-count">{artifacts.length} files</span>
+              </div>
+              {artifacts.length === 0 ? (
+                <p className="member-empty">{artifactLoading ? "Loading local artifacts…" : "No files imported yet. Choose a dataset, model file or checkpoint to start."}</p>
+              ) : (
+                <div className="artifact-list">
+                  {artifacts.map((artifact) => (
+                    <article className="artifact-row" key={artifact.sha256}>
+                      <div className="artifact-heading">
+                        <div className="artifact-file-icon">▤</div>
+                        <div className="artifact-title">
+                          <strong>{artifact.name}</strong>
+                          <span>{artifact.kind.toUpperCase()} · {formatBytes(artifact.size_bytes)} · {artifact.visibility === "cluster" ? "Cluster-visible" : "Private"}</span>
+                        </div>
+                        <span className={artifact.complete ? "member-status member-status--active" : "member-status"}>{artifact.complete ? "VERIFIED" : "INCOMPLETE"}</span>
+                      </div>
+                      <code className="artifact-digest">{artifact.sha256}</code>
+                      <div className="artifact-meta">
+                        <span>Added {new Date(artifact.created_at_utc).toLocaleString()}</span>
+                        <span>{artifact.chunk_sha256.length.toLocaleString()} chunks</span>
+                      </div>
+                      <div className="workload-action-row artifact-actions">
+                        {!clusterState?.configured && (
+                          <button className="button button--secondary device-action-button" disabled={artifactBusy || !artifact.complete} onClick={() => void publishArtifact(artifact.sha256)}>Publish to controller</button>
+                        )}
+                        <button className="button button--secondary device-action-button" disabled={artifactBusy} onClick={() => void removeArtifact(artifact.sha256)}>Delete local copy</button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {resourceSharingIsMember && (
+              <section className="panel artifact-list-panel">
+                <div className="panel-heading">
+                  <div><div className="eyebrow">PAIRED CONTROLLER</div><h2>Available cluster artifacts</h2></div>
+                  <button className="button button--secondary device-action-button" disabled={remoteArtifactLoading || artifactBusy} onClick={() => void refreshRemoteArtifacts()}>{remoteArtifactLoading ? "Checking…" : "Refresh catalog"}</button>
+                </div>
+                {remoteArtifacts.length === 0 ? (
+                  <p className="member-empty">{remoteArtifactLoading ? "Checking the controller…" : "No shared files are currently available, or the controller is offline."}</p>
+                ) : (
+                  <div className="artifact-list">
+                    {remoteArtifacts.map((artifact) => (
+                      <article className="artifact-row" key={artifact.sha256}>
+                        <div className="artifact-heading">
+                          <div className="artifact-file-icon">⇩</div>
+                          <div className="artifact-title">
+                            <strong>{artifact.name}</strong>
+                            <span>{artifact.kind.toUpperCase()} · {formatBytes(artifact.size_bytes)} · {artifact.visibility === "cluster" ? "Shared with cluster" : "Private to uploader"}</span>
+                          </div>
+                          <span className="member-status member-status--active">VERIFIED</span>
+                        </div>
+                        <code className="artifact-digest">{artifact.sha256}</code>
+                        <div className="artifact-meta"><span>Uploaded {new Date(artifact.created_at_utc).toLocaleString()}</span><span>{artifact.chunk_sha256.length.toLocaleString()} chunks</span></div>
+                        <div className="workload-action-row artifact-actions">
+                          <button className="button button--primary device-action-button" disabled={artifactBusy || artifacts.some((local) => local.sha256 === artifact.sha256 && local.complete)} onClick={() => void syncArtifact(artifact.sha256)}>{artifacts.some((local) => local.sha256 === artifact.sha256 && local.complete) ? "Already on this computer" : "Download and verify"}</button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+                <p className="resource-note">Only cluster-visible artifacts and this computer's own private uploads are listed. Each download is rechecked against the per-chunk and whole-file SHA-256 digests before becoming available locally.</p>
+              </section>
+            )}
+          </div>
+        )}
 
         {screen === "workloads" && (
           <div className="page-content flow-content workloads-content">

@@ -15,7 +15,7 @@ Snapshot: 13 December 2026. This document distinguishes existing implementation 
 | Presence | mTLS heartbeat every 30 seconds | ONLINE/OFFLINE last-seen status only |
 | Resource telemetry | Linux/Windows CPU, memory and system volume; Linux network counters; GPU adapter model/vendor/PCI identity | Optional driver/VRAM details only where exposed; no GPU utilization or compute pooling |
 | Resource contribution | Explicit member opt-in for telemetry | Telemetry is not workload execution or resource reservation |
-| Storage | Protected local selected-folder registry and local file handlers | No complete remote folder transport or desktop Storage workflow |
+| Storage | Protected local selected-folder registry, file browsing handlers, and content-addressed artifact store with mTLS peer manifest/chunk APIs | Artifact desktop upload/download UI and agent-driven transfer orchestration remain incomplete |
 | Packaging | Linux DEB and Windows MSI with bundled agent | CI packaging exists; physical install QA remains |
 | Persistence | Protected per-user JSON files | SQLite not implemented |
 

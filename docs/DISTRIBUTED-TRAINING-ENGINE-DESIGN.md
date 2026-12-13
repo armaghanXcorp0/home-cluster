@@ -1,0 +1,86 @@
+# Distributed LLM Training Engine — Architecture Decision
+
+**Status:** Proposed architecture; no training engine is shipped yet.
+
+## Goal
+
+Train a small language model from scratch using selected Windows and Linux computers in one HomeCluster. Each node may contribute its own CPU or a compatible accelerator. A node never contributes a shared physical RAM pool: every node keeps its own memory and storage.
+
+The first actual model-training milestone should prove correct distributed gradients and checkpoint recovery on CPU before enabling any GPU backend. This is intentionally separate from the existing matrix-multiply workload prototype.
+
+## Framework direction
+
+Use PyTorch as the first framework adapter rather than implementing automatic differentiation, tensor kernels, optimizers and model formats inside the Go agent. The agent remains the controller, authenticated transport, scheduler and operating-system process supervisor. A fixed, versioned training runner handles the model and optimizer; it does not execute arbitrary uploaded Python.
+
+PyTorch `DistributedDataParallel` is a data-parallel approach: each rank holds a model replica, and gradients are synchronized. It does not automatically split the input batch; the application must partition its dataset (for example with a distributed sampler). This is suitable for an initial small-model experiment only when the full model and optimizer state fit on every participating node. It is not model/tensor parallelism and does not combine RAM.
+
+PyTorch lists Gloo as a CPU-capable backend and NCCL as a CUDA backend. Its distributed package documentation says Linux support is stable while Windows support is prototype. Therefore:
+- First qualification target: Linux CPU training with Gloo semantics.
+- Windows CPU training: experimental until the same integration suite passes on the target Windows build.
+- GPU use is enabled only after a runtime probe confirms a compatible framework, driver, device and workload backend on that exact node.
+- Mixed nodes must not be assumed to have interchangeable GPU runtimes.
+
+References:
+- [PyTorch distributed communication and backend support](https://docs.pytorch.org/docs/stable/distributed.html)
+- [PyTorch DistributedDataParallel](https://docs.pytorch.org/docs/stable/generated/torch.nn.parallel.DistributedDataParallel.html)
+- [PyTorch Distributed Checkpoint](https://docs.pytorch.org/docs/stable/distributed.checkpoint.html)
+
+## Security decision: do not expose PyTorch collectives directly
+
+PyTorch's own security guidance states that its distributed primitives (including c10d, RPC and TCPStore) do not authenticate peers or encrypt messages, and that a network participant may execute workload with the privileges of the PyTorch process. Those ports must never be exposed directly to a home LAN or the public internet.
+
+Reference: [PyTorch security — Using distributed features](https://github.com/pytorch/pytorch/blob/main/SECURITY.md#using-distributed-features).
+
+The first HomeCluster adapter should therefore use an **mTLS parameter-server relay** over the existing pinned member transport, rather than raw Gloo/TCPStore connections:
+1. The controller creates a signed, immutable training-run specification referencing verified dataset, tokenizer and model artifacts by SHA-256 digest.
+2. Only approved, non-revoked members with a current mTLS identity can join the run. The controller assigns each a rank and an input-data shard.
+3. Every node downloads the exact verified model and data artifacts; the training runner is a built-in, versioned program, never an uploaded script.
+4. Each worker computes a bounded number of local micro-batches against the same model-version digest and returns a typed gradient artifact over mTLS.
+5. The controller checks run ID, global step, model digest, rank, tensor names/shapes/dtypes, sample count, size ceilings and finite numeric values. It rejects duplicate, stale, malformed or oversized gradients.
+6. The controller aggregates gradients weighted by the number of valid samples, applies the optimizer update, writes a new model artifact, and starts the next step only after the previous global step is committed.
+7. Workers do not advance to a later step using stale weights. If a worker disconnects, the run pauses or restarts the step under an explicit membership policy; it does not silently mix different model versions.
+
+This parameter-server relay trades some bandwidth and throughput for authenticated, encrypted, auditable node-to-controller traffic. Before any optimization, prove numerical equivalence against a single-process reference on a tiny fixed dataset. A future direct-collective mode is allowed only after HomeCluster provides a mutually authenticated encrypted tunnel for every peer-to-peer collective socket and tests reject non-members.
+
+## Training formats and data safety
+
+- Model weights and gradient tensors: use a non-executable tensor format such as Safetensors, with a strict JSON sidecar declaring tensor names, shapes, dtypes, byte counts and digests.
+- Dataset: use an explicitly supported, versioned token-ID shard format; reject arbitrary pickled Python objects, executable archives and path traversal.
+- Tokenizer: pin its artifact digest in the run spec. Never let a worker silently substitute a tokenizer.
+- Gradient payloads: validate bounds and reject NaN/Inf; treat gradients as sensitive because gradient updates can reveal information about training examples.
+- Checkpoints: include model state, optimizer state, learning-rate scheduler, global step, RNG state, data-shard cursor, tokenizer/model/dataset digests, runner version and world-size metadata. Save atomically and verify digests before resume.
+- Keep a completed immutable checkpoint at every configured recovery interval. A failed partial global step is discarded.
+
+PyTorch Distributed Checkpoint can save state in parallel across ranks and supports loading with a different topology through resharding. It can be evaluated behind the verified HomeCluster transfer layer after the first CPU runner works. It must not bypass the artifact store's mTLS and digest verification.
+
+Reference: [PyTorch Distributed Checkpoint](https://docs.pytorch.org/docs/stable/distributed.checkpoint.html).
+
+## Phased implementation and exit criteria
+
+| Step | Deliverable | Required evidence |
+|---|---|---|
+| T0 | Training runtime capability probe | Per-node Python/framework version, CPU/GPU backend, distributed backend, memory estimate and clear unsupported reason; no automatic assumptions |
+| T1 | Fixed tiny language model runner | Reproducible tokenizer/model config; single-node CPU loss decreases on a small public/synthetic corpus |
+| T2 | Secure training-run protocol | mTLS enrollment, rank assignment, immutable run spec, worker lease, cancellation and versioned step state |
+| T3 | Gradient relay and optimizer coordinator | Two CPU nodes produce the same update as a serial reference within declared floating-point tolerance; malformed/duplicate/stale gradients rejected |
+| T4 | Checkpoint + resume | Kill a worker/controller between steps, restart from last committed checkpoint, verify model/optimizer/step/data cursor and loss continuity |
+| T5 | Heterogeneous backend qualification | Per-node backend is explicitly detected; CPU fallback and supported GPU use compare numerically against the reference |
+| T6 | Model/tensor parallelism | A model larger than an individual node's memory is sharded across nodes, with encrypted collective transport, measured memory savings and correctness tests |
+| T7 | Performance qualification | Compare single PC, CPU multi-node and each verified GPU node; report step time, throughput, network traffic, RAM/VRAM and scaling efficiency |
+
+## Hardware constraints for this lab
+
+The reported Windows Radeon RX 5500 XT is not listed in AMD's current Windows ROCm PyTorch support table (which lists newer Radeon architectures/devices). Do not mark it as a supported training GPU from model detection alone. A Linux-specific compatibility check and actual runtime/device probe are still required. CPU training must remain available even when an accelerator is unsupported.
+
+Reference: [AMD ROCm Radeon Windows compatibility matrix](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/compatibility/compatibilityrad/windows/windows_compatibility.html).
+
+The laptops reportedly have 8 GB RAM each. The first training model must be small enough that its full model, gradients, optimizer state, activations and data loader fit safely on every node. Data parallelism does not solve per-node model-memory limits. Model/tensor parallelism is a separate later milestone.
+
+## Non-goals for the first trainer
+
+- Claiming a production-size LLM can be trained on the current home hardware.
+- Treating CPU/GPU/RAM across PCs as a single unified device.
+- Running arbitrary user scripts or model-provided code on joined workers.
+- Sending plaintext Gloo/NCCL/TCPStore collective traffic over a LAN.
+- Automatically enabling an AMD/NVIDIA backend because an adapter is detected.
+- Marking training complete before numerical equivalence, interruption recovery and real two-computer tests pass.
