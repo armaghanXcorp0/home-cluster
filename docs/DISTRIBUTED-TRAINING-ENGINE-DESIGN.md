@@ -1,12 +1,16 @@
 # Distributed LLM Training Engine — Architecture Decision
 
-**Status:** Proposed architecture; no training engine is shipped yet.
+**Status:** A bounded local training-runtime probe and verified artifact transport are implemented. A tiny CPU language-model math reference and checkpoint codec are in an open feature PR. No network-distributed trainer, secure gradient relay, automatic committed-step checkpoint/recovery, PyTorch training runner, model/tensor parallelism, or GPU execution backend is shipped.
 
 ## Goal
 
 Train a small language model from scratch using selected Windows and Linux computers in one HomeCluster. Each node may contribute its own CPU or a compatible accelerator. A node never contributes a shared physical RAM pool: every node keeps its own memory and storage.
 
 The first actual model-training milestone should prove correct distributed gradients and checkpoint recovery on CPU before enabling any GPU backend. This is intentionally separate from the existing matrix-multiply workload prototype.
+
+## Current runtime detection
+
+The desktop Workloads screen can inspect the existing Python 3 interpreter and report PyTorch, torch.distributed, Gloo/NCCL and local CUDA/ROCm/DirectML availability. The probe is bounded, executes only a fixed built-in inspection snippet, and does not install dependencies, execute user scripts or open distributed ports. See TRAINING-RUNTIME-PROBE.md. Its result is only a local capability hint; each node still needs a compatible fixed runner and a real tensor-operation test.
 
 ## Framework direction
 
