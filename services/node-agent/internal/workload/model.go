@@ -412,54 +412,82 @@ func SummarizeMatrixBatches(tasks []Task) []MatrixBatchSummary {
 	}
 	summaries := make([]MatrixBatchSummary, 0, len(groups))
 	for batchID, items := range groups {
-		sort.Slice(items, func(i,j int) bool {
-			var a,b MatrixMultiplyPayload
-			_ = json.Unmarshal(items[i].Payload,&a)
-			_ = json.Unmarshal(items[j].Payload,&b)
+		sort.Slice(items, func(i, j int) bool {
+			var a, b MatrixMultiplyPayload
+			_ = json.Unmarshal(items[i].Payload, &a)
+			_ = json.Unmarshal(items[j].Payload, &b)
 			return a.RowStart < b.RowStart
 		})
 		var first MatrixMultiplyPayload
-		_ = json.Unmarshal(items[0].Payload,&first)
+		_ = json.Unmarshal(items[0].Payload, &first)
 		summary := MatrixBatchSummary{
-			BatchID: batchID, Size:first.Size, Seed:first.Seed,
-			TotalShards:len(items), Status:StatusRunning,
-			CreatedAtUTC:items[0].CreatedAtUTC, UpdatedAtUTC:items[0].UpdatedAtUTC,
+			BatchID: batchID, Size: first.Size, Seed: first.Seed,
+			TotalShards: len(items), Status: StatusQueued,
+			CreatedAtUTC: items[0].CreatedAtUTC, UpdatedAtUTC: items[0].UpdatedAtUTC,
 		}
+		hasRunning, hasCancelRequest := false, false
 		for _, task := range items {
-			if task.CreatedAtUTC.Before(summary.CreatedAtUTC) { summary.CreatedAtUTC=task.CreatedAtUTC }
-			if task.UpdatedAtUTC.After(summary.UpdatedAtUTC) { summary.UpdatedAtUTC=task.UpdatedAtUTC }
-			if task.Status == StatusFailed { summary.Status=StatusFailed }
-			if task.Status == StatusCancelled { summary.Status=StatusCancelled }
-			if task.Status == StatusCompleted { summary.CompletedShards++ }
+			if task.CreatedAtUTC.Before(summary.CreatedAtUTC) { summary.CreatedAtUTC = task.CreatedAtUTC }
+			if task.UpdatedAtUTC.After(summary.UpdatedAtUTC) { summary.UpdatedAtUTC = task.UpdatedAtUTC }
+			switch task.Status {
+			case StatusFailed:
+				summary.Status = StatusFailed
+			case StatusCancelled:
+				if summary.Status != StatusFailed { summary.Status = StatusCancelled }
+			case StatusCancelRequested:
+				hasCancelRequest = true
+			case StatusRunning:
+				hasRunning = true
+			case StatusCompleted:
+				summary.CompletedShards++
+			}
 		}
+		if summary.Status != StatusFailed && summary.Status != StatusCancelled {
+			if hasCancelRequest {
+				summary.Status = StatusCancelRequested
+			} else if hasRunning {
+				summary.Status = StatusRunning
+			}
+		}
+
 		if summary.Status != StatusFailed && summary.Status != StatusCancelled && summary.CompletedShards == summary.TotalShards {
 			hash := sha256.New()
 			var encoded [8]byte
+			nextRow := 0
 			valid := true
 			for _, task := range items {
+				var payload MatrixMultiplyPayload
 				var output MatrixMultiplyResult
-				if err := json.Unmarshal(task.Result,&output); err != nil ||
-					output.RowStart < 0 || output.RowEnd <= output.RowStart ||
-					len(output.Values) != (output.RowEnd-output.RowStart)*output.Size {
-					valid=false
+				if json.Unmarshal(task.Payload, &payload) != nil || json.Unmarshal(task.Result, &output) != nil {
+					valid = false
+					break
+				}
+				start, end, boundsErr := matrixBounds(payload)
+				if boundsErr != nil || start != nextRow || output.Size != first.Size ||
+					output.RowStart != start || output.RowEnd != end ||
+					len(output.Values) != (end-start)*first.Size {
+					valid = false
 					break
 				}
 				for _, value := range output.Values {
-					binary.LittleEndian.PutUint64(encoded[:],value)
-					_,_ = hash.Write(encoded[:])
+					binary.LittleEndian.PutUint64(encoded[:], value)
+					_, _ = hash.Write(encoded[:])
 				}
+				nextRow = end
 				summary.Operations += output.Operations
 			}
-			if valid {
-				summary.Status=StatusCompleted
-				summary.AggregateSHA256=hex.EncodeToString(hash.Sum(nil))
+			if valid && nextRow == first.Size {
+				summary.Status = StatusCompleted
+				summary.AggregateSHA256 = hex.EncodeToString(hash.Sum(nil))
 			} else {
-				summary.Status=StatusFailed
+				summary.Status = StatusFailed
 			}
 		}
-		summaries=append(summaries,summary)
+		summaries = append(summaries, summary)
 	}
-	sort.Slice(summaries,func(i,j int) bool { return summaries[i].CreatedAtUTC.After(summaries[j].CreatedAtUTC) })
+	sort.Slice(summaries, func(i, j int) bool {
+		return summaries[i].CreatedAtUTC.After(summaries[j].CreatedAtUTC)
+	})
 	return summaries
 }
 
