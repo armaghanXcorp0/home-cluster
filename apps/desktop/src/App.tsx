@@ -38,14 +38,27 @@ type ComputePolicyResponse = {
 type WorkloadTask = {
   id: string;
   kind: string;
-  payload: { size: number; seed: number };
+  batch_id?: string;
+  payload: { size: number; seed: number; row_start?: number; row_end?: number };
   status: "queued" | "running" | "completed" | "failed" | "cancelled" | "cancel_requested";
   created_at_utc: string;
   updated_at_utc: string;
   assigned_device_id?: string;
   attempts: number;
-  result?: { size: number; sha256: string; operations: number; verified: boolean };
+  result?: { size: number; row_start: number; row_end: number; sha256: string; operations: number; verified: boolean };
   error?: string;
+};
+type MatrixBatchSummary = {
+  batch_id: string;
+  size: number;
+  seed: number;
+  total_shards: number;
+  completed_shards: number;
+  status: string;
+  aggregate_sha256?: string;
+  operations: number;
+  created_at_utc: string;
+  updated_at_utc: string;
 };
 
 function App() {
@@ -97,6 +110,7 @@ function App() {
   const [computeSaving, setComputeSaving] = useState(false);
   const [computeError, setComputeError] = useState("");
   const [workloadTasks, setWorkloadTasks] = useState<WorkloadTask[]>([]);
+  const [workloadBatches, setWorkloadBatches] = useState<MatrixBatchSummary[]>([]);
   const [workloadLoading, setWorkloadLoading] = useState(false);
   const [workloadBusy, setWorkloadBusy] = useState(false);
   const [workloadError, setWorkloadError] = useState("");
@@ -120,8 +134,9 @@ function App() {
     if (agentState !== "connected" || !clusterState?.configured) return;
     setWorkloadLoading(true);
     try {
-      const response = await invoke<{ tasks: WorkloadTask[] }>("list_workload_tasks");
+      const response = await invoke<{ tasks: WorkloadTask[]; batches: MatrixBatchSummary[] }>("list_workload_tasks");
       setWorkloadTasks(response.tasks ?? []);
+      setWorkloadBatches(response.batches ?? []);
       setWorkloadError("");
     } catch (error) {
       setWorkloadError(typeof error === "string" ? error : "Could not load the cluster workload queue.");
@@ -928,7 +943,34 @@ function App() {
             {workloadError && <div className="pairing-error" role="alert">{workloadError}</div>}
             <section className="panel workload-queue-panel">
               <div className="panel-heading">
-                <div><div className="eyebrow">PERSISTENT CONTROLLER QUEUE</div><h2>Task history</h2></div>
+                <div><div className="eyebrow">DISTRIBUTED MATRIX BATCHES</div><h2>Combined results</h2></div>
+                <span className="step-count">{workloadBatches.length} batches</span>
+              </div>
+              {workloadBatches.length === 0 ? (
+                <p className="member-empty">The combined output will appear here after every row shard has been completed and independently verified.</p>
+              ) : (
+                <div className="workload-task-list">
+                  {workloadBatches.map((batch) => (
+                    <article className="workload-task-row" key={batch.batch_id}>
+                      <div className="workload-task-heading">
+                        <div><strong>{batch.size} × {batch.size} matrix · Seed {batch.seed}</strong><span>{batch.completed_shards} of {batch.total_shards} row shards verified</span></div>
+                        <span className={batch.status === "completed" ? "member-status member-status--active" : batch.status === "running" ? "member-status member-status--active" : "member-status"}>{batch.status.toUpperCase()}</span>
+                      </div>
+                      {batch.status === "completed" && batch.aggregate_sha256 && (
+                        <div className="workload-result">
+                          <strong>Combined matrix output verified</strong>
+                          <code>{batch.aggregate_sha256}</code>
+                          <span>{batch.operations.toLocaleString()} operations · {batch.total_shards} worker tasks</span>
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+            <section className="panel workload-queue-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">PERSISTENT CONTROLLER QUEUE</div><h2>Row-shard tasks</h2></div>
                 <span className="step-count">{workloadTasks.length} tasks</span>
               </div>
               {workloadTasks.length === 0 ? (
@@ -938,7 +980,7 @@ function App() {
                   {workloadTasks.map((task) => (
                     <article className="workload-task-row" key={task.id}>
                       <div className="workload-task-heading">
-                        <div><strong>{task.kind === "matrix-multiply" ? "Matrix multiplication" : task.kind}</strong><span>{task.payload?.size ?? "?"} × {task.payload?.size ?? "?"} · Seed {task.payload?.seed ?? "—"} · Attempt {task.attempts}</span></div>
+                        <div><strong>{task.kind === "matrix-multiply" ? "Matrix row shard" : task.kind}</strong><span>{task.payload?.size ?? "?"} × {task.payload?.size ?? "?"} · Rows {task.payload?.row_start ?? 0}–{(task.payload?.row_end ?? task.payload?.size ?? 1) - 1} · Attempt {task.attempts}</span></div>
                         <span className={task.status === "completed" ? "member-status member-status--active" : task.status === "running" ? "member-status member-status--active" : "member-status"}>{task.status.replaceAll("_", " ").toUpperCase()}</span>
                       </div>
                       <div className="workload-task-meta">
@@ -957,7 +999,7 @@ function App() {
                 </div>
               )}
             </section>
-            <p className="resource-note">The controller schedules by worker pull: an opted-in member claims a task when it is available and its declared CPU/RAM budget passes validation. OS-level hard resource enforcement, GPU scheduling, model checkpoints and distributed LLM training are not part of this prototype.</p>
+            <p className="resource-note">Each matrix is split into independent row ranges. Multiple opted-in computers can claim different ranges at the same time; the controller verifies every shard and combines the final matrix digest in row order. OS-level hard resource enforcement, GPU scheduling, model checkpoints and distributed LLM training are not part of this prototype.</p>
           </div>
         )}
         {screen === "create" && (
