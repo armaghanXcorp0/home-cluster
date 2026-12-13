@@ -487,6 +487,25 @@ fn stage_artifact_file_blocking(
     Ok(completed)
 }
 
+
+#[tauri::command]
+async fn pick_artifact_file(app: AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let selected = app.dialog().file().blocking_pick_file();
+        match selected {
+            Some(path) => path
+                .into_path()
+                .map(|path| Some(path.to_string_lossy().to_string()))
+                .map_err(|_| "The selected file path could not be resolved.".to_string()),
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|_| "The file picker stopped unexpectedly.".to_string())?
+}
+
+
 #[tauri::command]
 async fn stage_artifact_file(
     app: AppHandle,
@@ -921,6 +940,7 @@ fn main() {
             list_workload_tasks,
             create_matrix_workload,
             cancel_workload_task,
+            pick_artifact_file,
             stage_artifact_file,
             list_artifacts,
             publish_artifact,
