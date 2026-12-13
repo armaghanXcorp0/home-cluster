@@ -116,6 +116,8 @@ type persistedCompleted struct {
 	Expires time.Time `json:"expires_at_utc"`
 }
 
+const ControllerWorkerID = "__homecluster_controller__"
+
 type persistedState struct {
 	PendingInvitations map[string]persistedInvitation     `json:"pending_invitations"`
 	PendingRequests    map[string]persistedRequest        `json:"pending_requests"`
@@ -126,6 +128,7 @@ type persistedState struct {
 	MemberNames map[string]string `json:"member_names,omitempty"`
 	WorkloadTasks map[string]workload.Task `json:"workload_tasks,omitempty"`
 	ComputePolicies map[string]workload.Policy `json:"compute_policies,omitempty"`
+	ControllerComputePolicy *workload.Policy `json:"controller_compute_policy,omitempty"`
 }
 
 type Authority struct {
@@ -143,6 +146,8 @@ type Authority struct {
 	memberNames map[string]string
 	workloadTasks map[string]workload.Task
 	computePolicies map[string]workload.Policy
+	controllerComputePolicy workload.Policy
+	controllerComputePolicySet bool
 	statePath      string
 	now            func() time.Time
 }
@@ -721,15 +726,24 @@ func (a *Authority) ClaimWorkloadTask(deviceID string, capacity workload.ClaimRe
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, exists := a.members[deviceID]; !exists || a.revoked[deviceID] {
-		return nil, errors.New("device membership is not active")
+	var approvedPolicy workload.Policy
+	if deviceID == ControllerWorkerID {
+		if !a.controllerComputePolicySet || !a.controllerComputePolicy.Enabled {
+			return nil, errors.New("controller has not enabled compute sharing")
+		}
+		approvedPolicy = a.controllerComputePolicy
+	} else {
+		if _, exists := a.members[deviceID]; !exists || a.revoked[deviceID] {
+			return nil, errors.New("device membership is not active")
+		}
+		policy, optedIn := a.computePolicies[deviceID]
+		if !optedIn || !policy.Enabled {
+			return nil, errors.New("member has not enabled compute sharing")
+		}
+		approvedPolicy = policy
 	}
-	policy, optedIn := a.computePolicies[deviceID]
-	if !optedIn || !policy.Enabled {
-		return nil, errors.New("member has not enabled compute sharing")
-	}
-	if capacity.CPUWorkers > policy.CPUWorkers || capacity.MemoryLimitBytes > policy.MemoryLimitBytes {
-		return nil, errors.New("worker capacity exceeds the member's approved compute policy")
+	if capacity.CPUWorkers > approvedPolicy.CPUWorkers || capacity.MemoryLimitBytes > approvedPolicy.MemoryLimitBytes {
+		return nil, errors.New("worker capacity exceeds the approved compute policy")
 	}
 
 	now := a.now().UTC()
@@ -870,6 +884,46 @@ func (a *Authority) CompleteWorkloadTask(deviceID, taskID string, completion wor
 }
 
 
+
+func (a *Authority) ControllerComputePolicyState() (workload.Policy, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.controllerComputePolicySet {
+		return workload.DefaultPolicy(), false
+	}
+	return a.controllerComputePolicy, true
+}
+
+func (a *Authority) SetControllerComputePolicy(policy workload.Policy) error {
+	if policy.CPUWorkers < 1 || policy.CPUWorkers > 64 || policy.MemoryLimitBytes < workload.MinimumMemory {
+		return errors.New("controller compute policy is outside supported CPU or memory limits")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	previous, wasSet := a.controllerComputePolicy, a.controllerComputePolicySet
+	previousTasks := make(map[string]workload.Task)
+	policy.UpdatedAtUTC = a.now().UTC()
+	a.controllerComputePolicy = policy
+	a.controllerComputePolicySet = true
+	if !policy.Enabled {
+		for id, task := range a.workloadTasks {
+			if task.AssignedDeviceID == ControllerWorkerID && task.Status == workload.StatusRunning {
+				previousTasks[id] = task
+				task.Status = workload.StatusCancelRequested
+				task.UpdatedAtUTC = a.now().UTC()
+				a.workloadTasks[id] = task
+			}
+		}
+	}
+	if err := a.saveLocked(); err != nil {
+		a.controllerComputePolicy = previous
+		a.controllerComputePolicySet = wasSet
+		for id, task := range previousTasks { a.workloadTasks[id] = task }
+		return fmt.Errorf("persist controller compute policy: %w", err)
+	}
+	return nil
+}
+
 func (a *Authority) SetMemberComputePolicy(deviceID string, policy workload.Policy) error {
 	if policy.CPUWorkers < 1 || policy.CPUWorkers > 64 || policy.MemoryLimitBytes < workload.MinimumMemory {
 		return errors.New("member compute policy is outside supported CPU or memory limits")
@@ -978,6 +1032,10 @@ func (a *Authority) saveLocked() error {
 		if _, active := a.members[id]; active && !a.revoked[id] {
 			state.ComputePolicies[id] = policy
 		}
+	}
+	if a.controllerComputePolicySet {
+		copy := a.controllerComputePolicy
+		state.ControllerComputePolicy = &copy
 	}
 	raw, err := json.MarshalIndent(state, "", "  ")
 	if err != nil { return err }
