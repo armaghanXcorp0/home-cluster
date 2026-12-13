@@ -73,7 +73,7 @@ func TestGradientBinaryRejectsNonFiniteTensorValues(t *testing.T) {
 	}
 }
 
-func TestGradientBinaryRejectsUnknownHeaderFields(t *testing.T) {
+	header = append(header[:len(header)-1], []byte(",\\\"UnknownHeader\\\":true}")...)
 	gradient := sampleWireGradient(t)
 	header, err := json.Marshal(gradientWireHeader{
 		Version: GradientWireVersion,
