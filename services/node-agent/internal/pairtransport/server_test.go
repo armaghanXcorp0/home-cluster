@@ -253,3 +253,60 @@ func TestControllerResourceReportRequiresApprovedMemberAndPersistsSnapshot(t *te
 		t.Fatalf("revocation must clear stored resource telemetry: %+v", members)
 	}
 }
+
+
+func TestMemberLeaveRequiresApprovedCertificateAndRevokesMembership(t *testing.T) {
+	authority, err := pairing.NewAuthority("member-leave-cluster")
+	if err != nil { t.Fatal(err) }
+	invitation, err := authority.CreateInvitation()
+	if err != nil { t.Fatal(err) }
+	publicKey, privateKey, err := pairing.GenerateDeviceIdentity()
+	if err != nil { t.Fatal(err) }
+	proof, err := pairing.BuildProof(invitation, "leave-device", privateKey)
+	if err != nil { t.Fatal(err) }
+	pending, err := authority.RequestPairing(pairing.PairingRequest{
+		InvitationID: invitation.ID,
+		ClusterID: invitation.ClusterID,
+		Token: invitation.Token,
+		DeviceID: "leave-device",
+		DeviceName: "Leaving computer",
+		DevicePublicKey: publicKey,
+		ProofSignature: proof,
+	})
+	if err != nil { t.Fatal(err) }
+	membership, err := authority.ApprovePending(pending.RequestID)
+	if err != nil { t.Fatal(err) }
+	leaf, err := x509.ParseCertificate(membership.CertificateDER)
+	if err != nil { t.Fatal(err) }
+
+	server, err := NewServer("owner", DefaultPort, func() (*pairing.Authority, error) { return authority, nil })
+	if err != nil { t.Fatal(err) }
+
+	unauthorized := httptest.NewRequest(http.MethodPost, "/v1/member/leave", nil)
+	unauthorized.TLS = &tls.ConnectionState{Version: tls.VersionTLS13}
+	unauthorizedResponse := httptest.NewRecorder()
+	server.handleMemberLeave(unauthorizedResponse, unauthorized)
+	if unauthorizedResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("missing client certificate status = %d, want %d", unauthorizedResponse.Code, http.StatusUnauthorized)
+	}
+	if !authority.IsDeviceActive("leave-device") {
+		t.Fatal("missing certificate must not revoke a member")
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/member/leave", nil)
+	request.TLS = &tls.ConnectionState{Version: tls.VersionTLS13, PeerCertificates: []*x509.Certificate{leaf}}
+	response := httptest.NewRecorder()
+	server.handleMemberLeave(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("approved member leave status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if authority.IsDeviceActive("leave-device") {
+		t.Fatal("successful leave must revoke the member at the controller")
+	}
+
+	replay := httptest.NewRecorder()
+	server.handleMemberLeave(replay, request)
+	if replay.Code != http.StatusForbidden {
+		t.Fatalf("revoked member leave retry status = %d, want %d", replay.Code, http.StatusForbidden)
+	}
+}
