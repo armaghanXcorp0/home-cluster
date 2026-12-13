@@ -900,6 +900,7 @@ fn ensure_agent_running(app: AppHandle, managed: State<'_, ManagedAgent>) -> Res
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
