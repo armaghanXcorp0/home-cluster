@@ -44,6 +44,7 @@ func NewServer(hostname string, port int, authority AuthorityProvider) (*Server,
 	mux.HandleFunc("/v1/peer/health", s.handlePeerHealth)
 	mux.HandleFunc("/v1/controller/health", s.handleControllerHealth)
 	mux.HandleFunc("/v1/controller/resources", s.handleControllerResources)
+	mux.HandleFunc("/v1/member/leave", s.handleMemberLeave)
 	s.http = &http.Server{
 		Handler: mux,
 		ReadHeaderTimeout: 4 * time.Second,
@@ -264,6 +265,33 @@ func (s *Server) handleControllerResources(w http.ResponseWriter, r *http.Reques
 	}
 	if err := authority.SaveResourceSnapshot(deviceID, snapshot); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleMemberLeave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		http.Error(w, "approved device certificate required", http.StatusUnauthorized)
+		return
+	}
+	authority, err := s.authority()
+	if err != nil {
+		http.Error(w, "cluster is not initialized on this computer", http.StatusServiceUnavailable)
+		return
+	}
+	deviceID, err := authority.VerifyMemberCertificate(r.TLS.PeerCertificates[0].Raw, time.Now())
+	if err != nil {
+		http.Error(w, "device membership is not active", http.StatusForbidden)
+		return
+	}
+	if err := authority.RevokeDevice(deviceID); err != nil {
+		http.Error(w, "could not revoke device membership", http.StatusConflict)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
