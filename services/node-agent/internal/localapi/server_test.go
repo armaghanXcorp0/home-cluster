@@ -13,6 +13,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/clusterstate"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
 
 
