@@ -276,6 +276,33 @@ func (a *Authority) ListTrainingRuns() []TrainingRunSummary {
 	return result
 }
 
+// failTrainingBatchLocked closes a failed global step and prevents other
+// ranks from consuming compute after the model version has become invalid.
+func (a *Authority) failTrainingBatchLocked(runID, batchID, reason string) {
+	run, exists := a.trainingRuns[runID]
+	if !exists { return }
+	run.Status = trainingRunFailed
+	run.LastError = reason
+	if run.LastError == "" { run.LastError = "a training rank failed or was cancelled" }
+	run.CurrentBatchID = ""
+	run.UpdatedAtUTC = a.now().UTC()
+	a.trainingRuns[runID] = run
+	for id, task := range a.workloadTasks {
+		if task.BatchID != batchID { continue }
+		switch task.Status {
+		case workload.StatusQueued:
+			task.Status = workload.StatusCancelled
+		case workload.StatusRunning:
+			task.Status = workload.StatusCancelRequested
+		default:
+			continue
+		}
+		task.Error = "cancelled because another rank in this training step failed"
+		task.UpdatedAtUTC = a.now().UTC()
+		a.workloadTasks[id] = task
+	}
+}
+
 // commitTrainingBatchLocked is called while Authority.mu is held. It commits
 // only after exactly one controller-verified gradient from each rank exists.
 func (a *Authority) commitTrainingBatchLocked(batchID string) error {
@@ -299,12 +326,7 @@ func (a *Authority) commitTrainingBatchLocked(batchID string) error {
 	for _, task := range batch {
 		switch task.Status {
 		case workload.StatusFailed, workload.StatusCancelled:
-			run.Status = trainingRunFailed
-			run.LastError = task.Error
-			if run.LastError == "" { run.LastError = "a gradient worker task failed or was cancelled" }
-			run.CurrentBatchID = ""
-			run.UpdatedAtUTC = a.now().UTC()
-			a.trainingRuns[runID] = run
+			a.failTrainingBatchLocked(runID,batchID,task.Error)
 			return nil
 		case workload.StatusQueued, workload.StatusRunning, workload.StatusCancelRequested:
 			return nil
