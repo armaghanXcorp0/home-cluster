@@ -258,6 +258,9 @@ func (s *Store) Finalize(owner, id string) (Manifest, error) {
 	if manifest.Complete {
 		return manifest, nil
 	}
+	if err := ensurePrivateDirectory(filepath.Join(s.root, id, "chunks")); err != nil {
+		return Manifest{}, err
+	}
 	fullHash := sha256.New()
 	var total int64
 	for index := range manifest.ChunkSHA256 {
@@ -343,6 +346,9 @@ func (s *Store) ReadChunk(requester, id string, index int) ([]byte, error) {
 	}
 	if !manifest.Complete {
 		return nil, errors.New("artifact is not complete and cannot be downloaded")
+	}
+	if err := ensurePrivateDirectory(filepath.Join(s.root, id, "chunks")); err != nil {
+		return nil, err
 	}
 	if _, err := expectedChunkSize(manifest, index); err != nil {
 		return nil, err
