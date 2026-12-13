@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	jobObjectExtendedLimitInformation = 9
-	jobObjectCPURateControlInformation = 15
+	jobInfoExtendedLimitInformation = 9
+	jobInfoCPURateControlInformation = 15
 
 	jobObjectLimitActiveProcess  = 0x00000008
 	jobObjectLimitProcessMemory  = 0x00000100
@@ -98,7 +98,7 @@ func runWorkerCommand(ctx context.Context, executable, _ string, input []byte, p
 		},
 		ProcessMemoryLimit: uintptr(policy.MemoryLimitBytes),
 	}
-	if err := setJobInformation(job, jobObjectExtendedLimitInformation, unsafe.Pointer(&limits), unsafe.Sizeof(limits)); err != nil {
+	if err := setJobInformation(job, jobInfoExtendedLimitInformation, unsafe.Pointer(&limits), unsafe.Sizeof(limits)); err != nil {
 		return nil, err
 	}
 
@@ -117,7 +117,7 @@ func runWorkerCommand(ctx context.Context, executable, _ string, input []byte, p
 		ControlFlags: jobObjectCPURateControlEnable | jobObjectCPURateControlHardCap,
 		CPURate:      uint32(cpuRate),
 	}
-	if err := setJobInformation(job, jobObjectCPURateControlInformation, unsafe.Pointer(&cpuLimits), unsafe.Sizeof(cpuLimits)); err != nil {
+	if err := setJobInformation(job, jobInfoCPURateControlInformation, unsafe.Pointer(&cpuLimits), unsafe.Sizeof(cpuLimits)); err != nil {
 		return nil, err
 	}
 
