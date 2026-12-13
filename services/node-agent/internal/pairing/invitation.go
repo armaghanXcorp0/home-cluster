@@ -826,9 +826,21 @@ func (a *Authority) SetMemberComputePolicy(deviceID string, policy workload.Poli
 		policy.UpdatedAtUTC = policy.UpdatedAtUTC.UTC()
 	}
 	previous, hadPrevious := a.computePolicies[deviceID]
+	previousTasks := make(map[string]workload.Task)
 	a.computePolicies[deviceID] = policy
+	if !policy.Enabled {
+		for id, task := range a.workloadTasks {
+			if task.AssignedDeviceID == deviceID && task.Status == workload.StatusRunning {
+				previousTasks[id] = task
+				task.Status = workload.StatusCancelRequested
+				task.UpdatedAtUTC = a.now().UTC()
+				a.workloadTasks[id] = task
+			}
+		}
+	}
 	if err := a.saveLocked(); err != nil {
 		if hadPrevious { a.computePolicies[deviceID] = previous } else { delete(a.computePolicies, deviceID) }
+		for id, task := range previousTasks { a.workloadTasks[id] = task }
 		return fmt.Errorf("persist member compute policy: %w", err)
 	}
 	return nil
