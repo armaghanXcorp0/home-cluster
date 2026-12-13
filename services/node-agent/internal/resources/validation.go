@@ -50,6 +50,15 @@ func ValidateSnapshotValues(snapshot Snapshot) error {
 		if gpu.VRAMTotalBytes > (uint64(1) << 50) {
 			return errors.New("graphics adapter VRAM capacity is outside supported bounds")
 		}
+		if gpu.VRAMUsedBytes != nil && (gpu.VRAMTotalBytes == 0 || *gpu.VRAMUsedBytes > gpu.VRAMTotalBytes) {
+			return errors.New("graphics adapter VRAM usage exceeds its known capacity")
+		}
+		if gpu.UtilizationPercent != nil && !finitePercent(*gpu.UtilizationPercent) {
+			return errors.New("graphics adapter utilization is outside supported bounds")
+		}
+		if gpu.TemperatureCelsius != nil && (math.IsNaN(*gpu.TemperatureCelsius) || math.IsInf(*gpu.TemperatureCelsius, 0) || *gpu.TemperatureCelsius < -40 || *gpu.TemperatureCelsius > 150) {
+			return errors.New("graphics adapter temperature is outside supported bounds")
+		}
 	}
 	if snapshot.Network != nil && (snapshot.Network.InterfaceCount < 0 || snapshot.Network.InterfaceCount > 128) {
 		return errors.New("network interface count is outside supported bounds")
