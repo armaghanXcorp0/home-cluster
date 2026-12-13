@@ -183,7 +183,7 @@ function App() {
   const [matrixSize, setMatrixSize] = useState(32);
   const [matrixSeed, setMatrixSeed] = useState(42);
   const [trainingText, setTrainingText] = useState("hello homecluster. this is a tiny byte-level language model training test.");
-  const [trainingWorldSize, setTrainingWorldSize] = useState(2);
+  const [trainingWorldSize, setTrainingWorldSize] = useState(1);
   const [trainingRunId, setTrainingRunId] = useState("homecluster-demo-run");
   const [trainingRuns, setTrainingRuns] = useState<TrainingRun[]>([]);
   const [onlineTrainingWorkers, setOnlineTrainingWorkers] = useState(0);
