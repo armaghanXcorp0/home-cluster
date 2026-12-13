@@ -61,6 +61,24 @@ func TestExecuteIsDeterministicAndBudgeted(t *testing.T) {
 	}
 }
 
+func TestVerifyResultChecksWorkerDigest(t *testing.T) {
+	task, err := NewTask(KindMatrixMultiply, json.RawMessage(`{"size":8,"seed":7}`), time.Now())
+	if err != nil { t.Fatal(err) }
+	policy := Policy{Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 16 << 20}
+	result, err := Execute(context.Background(), task, policy)
+	if err != nil { t.Fatal(err) }
+	if err := VerifyResult(task, result); err != nil {
+		t.Fatalf("VerifyResult() rejected a valid result: %v", err)
+	}
+	var tampered MatrixMultiplyResult
+	if err := json.Unmarshal(result, &tampered); err != nil { t.Fatal(err) }
+	tampered.SHA256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	raw, _ := json.Marshal(tampered)
+	if err := VerifyResult(task, raw); err == nil {
+		t.Fatal("controller verifier accepted a tampered result digest")
+	}
+}
+
 func TestExecuteRequiresOptIn(t *testing.T) {
 	task, err := NewTask(KindMatrixMultiply, json.RawMessage(`{"size":8,"seed":5}`), time.Now())
 	if err != nil {
