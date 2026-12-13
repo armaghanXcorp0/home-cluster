@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 
@@ -21,6 +22,8 @@ func TestDistributedTinyByteLMRunAggregatesAndCommitsOneGlobalStep(t *testing.T)
 	if err != nil { t.Fatal(err) }
 	if initial.Status != trainingRunRunning || len(tasks) != 3 { t.Fatalf("unexpected initial run: %+v, tasks=%d", initial,len(tasks)) }
 	initialDigest := initial.ModelSHA256
+	checkpointCalls := 0
+	authority.checkpointSaver = func(run TrainingRun) (string,error) { checkpointCalls++; return strings.Repeat("a",64),nil }
 
 	for completed:=0; completed<len(tasks); completed++ {
 		claimed, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{CPUWorkers:1,MemoryLimitBytes:64<<20})
@@ -39,6 +42,7 @@ func TestDistributedTinyByteLMRunAggregatesAndCommitsOneGlobalStep(t *testing.T)
 	}
 	if run.ModelSHA256 == initialDigest { t.Fatal("model digest did not change after global SGD update") }
 	if run.LastLoss <= 0 { t.Fatalf("training loss was not recorded: %f",run.LastLoss) }
+	if checkpointCalls != 1 || run.CheckpointSHA256 != strings.Repeat("a",64) { t.Fatalf("committed step checkpoint was not persisted: calls=%d sha=%q",checkpointCalls,run.CheckpointSHA256) }
 
 	_, nextTasks, err := authority.QueueTinyByteLMTrainingStep("test-run",37,[]byte("homecluster trains a tiny model across several opted-in workers"),3)
 	if err != nil { t.Fatal(err) }
