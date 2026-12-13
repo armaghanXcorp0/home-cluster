@@ -8,7 +8,7 @@ This first distributed-compute slice validates a complete, authenticated CPU tas
 2. The member synchronizes its CPU/RAM contribution policy with the controller over the existing mutual-TLS channel.
 3. The controller stores that per-member opt-in and refuses workload claims from members without an enabled policy.
 4. The member's background agent polls the controller and claims an allow-listed task only when the task's estimated memory fits the declared budget.
-5. The member executes the built-in deterministic matrix-multiply task using the chosen number of Go worker goroutines.
+5. The member starts the built-in deterministic matrix-multiply task in an isolated child process after the operating system applies the selected CPU and memory limits.
 6. The controller recomputes the expected digest independently before it marks the output completed.
 
 No shell, PowerShell, Python, user script, or executable upload is exposed by this protocol.
@@ -70,9 +70,10 @@ This is a CPU task-dispatch prototype, not a distributed-memory machine or distr
 
 - The matrix benchmark is split into independent row-range tasks which can run concurrently on multiple computers. This demonstrates distributed CPU scheduling, but it is not an LLM algorithm or a distributed training framework.
 - Actual RAM remains separate on each computer.
-- The CPU worker count limits HomeCluster's own goroutines; it does not reserve CPU time or hard-throttle unrelated processes.
-- The memory budget is an application-level task admission estimate. It is not an OS-enforced memory ceiling and cannot prevent other processes from consuming RAM.
-- Linux cgroups v2 and Windows Job Objects still need to be integrated and tested for hard process limits.
+- The CPU worker count is enforced as a process-level CPU quota: Linux systemd/cgroup v2 uses CPUQuota; Windows Job Objects use a hard CPU rate cap.
+- The memory budget is an OS-enforced process-memory ceiling for the isolated task process, in addition to the task's admission estimate. It does not reserve RAM or throttle unrelated applications.
+- If the Linux systemd user manager/controllers or Windows Job Object APIs cannot apply the limits, the worker fails closed and does not execute the task.
+- Physical confirmation of CPU quota, memory pressure, cancellation, OOM handling and cleanup is still required on the actual Pop!_OS and Windows devices.
 - GPU models are discovered; NVIDIA utilization, temperature and VRAM-use metrics are displayed when `nvidia-smi` exposes them. AMD telemetry and all GPU workload backends remain unimplemented.
 - Model/checkpoint transfer, tensor/model sharding, distributed gradients, training framework adapters and LLM checkpoint recovery are not implemented.
 - Physical LAN testing across the target Linux and Windows computers is still required. Passing CI alone does not prove router, firewall, sleep/resume or real-device behavior.
@@ -89,6 +90,9 @@ Use at least one controller and one worker on the same private LAN. Record OS ve
 - [ ] The controller joins ordered row ranges into the same digest as a single-computer matrix calculation.
 - [ ] Controller verification accepts an unchanged result and rejects a tampered digest.
 - [ ] CPU worker count above local logical processors is rejected.
+- [ ] Linux worker process runs inside a transient systemd/cgroup v2 scope with the requested CPUQuota and MemoryMax.
+- [ ] Windows worker process is assigned to a Job Object with the requested CPU hard cap and process-memory limit.
+- [ ] A worker never executes the payload when OS resource-limit setup fails.
 - [ ] A job exceeding the declared memory budget is not assigned.
 - [ ] A queued task cancels immediately.
 - [ ] A running task becomes cancelled after its worker reports completion.
