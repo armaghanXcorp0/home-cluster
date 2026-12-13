@@ -463,3 +463,21 @@ button:disabled { cursor: not-allowed; }
   .artifact-digest, .artifact-meta, .artifact-actions { margin-left: 0; }
   .artifact-heading { align-items: flex-start; }
 }
+
+
+/* Local training runtime detection */
+.training-runtime-panel { margin-bottom: 14px; padding: 18px; }
+.training-runtime-panel .panel-heading { margin-bottom: 12px; }
+.training-runtime-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.training-runtime-grid > div { display: grid; align-content: start; gap: 5px; min-width: 0; padding: 11px; border: 1px solid #edf0f5; border-radius: 9px; background: #fbfcfe; }
+.training-runtime-grid span { color: #8b97aa; font-size: 8px; text-transform: uppercase; letter-spacing: .06em; }
+.training-runtime-grid strong { color: #354665; font-size: 11px; overflow-wrap: anywhere; }
+.training-device-list { display: grid; gap: 6px; margin-top: 10px; }
+.training-device-list > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border-radius: 8px; background: #f8faff; font-size: 9px; }
+.training-device-list strong { color: #435473; font-weight: 600; }
+.training-device-list span { color: #8a96aa; }
+.training-runtime-notes { display: grid; gap: 5px; margin: 11px 0 0; padding-left: 18px; color: #77849a; font-size: 9px; line-height: 1.55; }
+@media (max-width: 760px) {
+  .training-runtime-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .training-runtime-panel { padding: 14px; }
+}
