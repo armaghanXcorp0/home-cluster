@@ -54,6 +54,12 @@ The first HomeCluster adapter should therefore use an **mTLS parameter-server re
 
 This parameter-server relay trades some bandwidth and throughput for authenticated, encrypted, auditable node-to-controller traffic. Before any optimization, prove numerical equivalence against a single-process reference on a tiny fixed dataset. A future direct-collective mode is allowed only after HomeCluster provides a mutually authenticated encrypted tunnel for every peer-to-peer collective socket and tests reject non-members.
 
+## Gradient transport encoding
+
+The CPU reference includes a fixed HCG1 binary gradient envelope for future mTLS relay use. It carries run/step/model digest/rank/sample count/loss in a strict versioned JSON header, followed by the built-in model's fixed-shape little-endian float64 tensors. The decoder rejects unknown fields, unsupported versions, wrong shapes, truncated or trailing bytes, invalid digests, out-of-range metadata and non-finite tensor values. The codec is bounded to 128 KiB per gradient.
+
+This is only the payload codec; the authenticated controller endpoint, per-run rank authorization, replay protection and physical node-to-node execution are still unimplemented.
+
 ## Training formats and data safety
 
 - Model weights and gradient tensors: use a non-executable tensor format such as Safetensors, with a strict JSON sidecar declaring tensor names, shapes, dtypes, byte counts and digests.
