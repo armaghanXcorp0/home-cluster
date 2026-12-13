@@ -78,7 +78,7 @@ func LoadCheckpointArtifact(store *artifactstore.Store, requester, id string) (C
 	if !manifest.Complete || manifest.Kind != artifactstore.KindCheckpoint {
 		return Checkpoint{}, errors.New("artifact is not a completed checkpoint")
 	}
-	if manifest.SizeBytes < 1 || manifest.SizeBytes > MaxCheckpointBytes+64<<10 {
+	if manifest.SizeBytes < 1 || manifest.SizeBytes > MaxCheckpointBytes {
 		return Checkpoint{}, errors.New("checkpoint artifact size is outside the supported range")
 	}
 	encoded := make([]byte, 0, manifest.SizeBytes)
