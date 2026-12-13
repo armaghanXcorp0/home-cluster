@@ -1,6 +1,6 @@
 # Content-addressed artifact transfer protocol
 
-This milestone adds a bounded, resumable storage and peer-transfer API for dataset, model-weight and checkpoint files. It is a transport foundation for future training orchestration, not yet a complete desktop upload/download workflow or a training engine.
+This milestone adds a bounded, resumable storage and peer-transfer workflow for dataset, model-weight and checkpoint files. The desktop Artifacts screen imports files through a native picker, stages them in bounded chunks, and exposes publish-to-controller and download-and-verify actions. It is a transport foundation for future training orchestration, not a distributed training engine.
 
 ## Safety and limits
 
