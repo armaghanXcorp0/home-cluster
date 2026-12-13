@@ -822,7 +822,7 @@ function App() {
                       ))}
                     </div>
                   )}
-                  <p className="resource-note">Hardware inventory only. Detected GPUs are not yet scheduled for workloads, and utilization/temperature are not measured.</p>
+                  <p className="resource-note">GPU work is not scheduled yet. NVIDIA utilization, temperature and VRAM use appear when a compatible nvidia-smi driver reports them; other adapters may show hardware details only.</p>
                 </section>
                 <div className="resource-detail-grid">
                   <section className="panel resource-detail-panel">
