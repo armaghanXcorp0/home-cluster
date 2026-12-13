@@ -102,3 +102,51 @@ func TestExecuteHonorsCancellation(t *testing.T) {
 		t.Fatal("expected cancelled context to stop task")
 	}
 }
+
+func TestMatrixBatchExecutesAndCombinesAcrossRowShards(t *testing.T) {
+	tasks, err := NewMatrixBatch(24, 123, time.Now())
+	if err != nil { t.Fatal(err) }
+	if len(tasks) != 3 { t.Fatalf("expected three shards, got %d", len(tasks)) }
+	workerPolicy := Policy{Enabled: true, CPUWorkers: 4, MemoryLimitBytes: 64 << 20}
+	for i := range tasks {
+		result, err := Execute(context.Background(), tasks[i], workerPolicy)
+		if err != nil { t.Fatalf("execute shard %d: %v", i, err) }
+		if err := VerifyResult(tasks[i], result); err != nil { t.Fatalf("verify shard %d: %v", i, err) }
+		tasks[i].Status = StatusCompleted
+		tasks[i].Result = result
+	}
+	summary := SummarizeMatrixBatches(tasks)
+	if len(summary) != 1 || summary[0].Status != StatusCompleted {
+		t.Fatalf("unexpected matrix batch summary: %+v", summary)
+	}
+	fullPayload, _ := json.Marshal(MatrixMultiplyPayload{Size: 24, Seed: 123})
+	fullTask, err := NewTask(KindMatrixMultiply, fullPayload, time.Now())
+	if err != nil { t.Fatal(err) }
+	fullOutput, err := Execute(context.Background(), fullTask, workerPolicy)
+	if err != nil { t.Fatal(err) }
+	var fullResult MatrixMultiplyResult
+	if err := json.Unmarshal(fullOutput, &fullResult); err != nil { t.Fatal(err) }
+	if summary[0].AggregateSHA256 != fullResult.SHA256 {
+		t.Fatalf("combined digest %s does not equal full matrix digest %s", summary[0].AggregateSHA256, fullResult.SHA256)
+	}
+	if summary[0].Operations != fullResult.Operations {
+		t.Fatalf("combined operations %d does not equal full matrix operations %d", summary[0].Operations, fullResult.Operations)
+	}
+}
+
+func TestMatrixBatchSummaryRejectsMissingRowCoverage(t *testing.T) {
+	tasks, err := NewMatrixBatch(24, 5, time.Now())
+	if err != nil { t.Fatal(err) }
+	for i := range tasks {
+		if i == 1 { tasks[i].Status = StatusCancelled; continue }
+		result, err := Execute(context.Background(), tasks[i], Policy{Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 64 << 20})
+		if err != nil { t.Fatal(err) }
+		tasks[i].Status = StatusCompleted
+		tasks[i].Result = result
+	}
+	summary := SummarizeMatrixBatches(tasks)
+	if len(summary) != 1 || summary[0].Status != StatusCancelled || summary[0].AggregateSHA256 != "" {
+		t.Fatalf("incomplete batch must not produce an aggregate digest: %+v", summary)
+	}
+}
+
