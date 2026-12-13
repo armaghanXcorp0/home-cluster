@@ -116,8 +116,6 @@ type persistedCompleted struct {
 	Expires time.Time `json:"expires_at_utc"`
 }
 
-const ControllerWorkerID = "__homecluster_controller__"
-
 type persistedState struct {
 	PendingInvitations map[string]persistedInvitation     `json:"pending_invitations"`
 	PendingRequests    map[string]persistedRequest        `json:"pending_requests"`
@@ -303,9 +301,6 @@ func (a *Authority) RequestPairing(request PairingRequest) (PendingDevice, error
 	if request.InvitationID == "" || request.DeviceID == "" || len(request.DeviceID) > 128 {
 		return PendingDevice{}, errors.New("invitation ID and a valid device ID are required")
 	}
-	if request.DeviceID == ControllerWorkerID {
-		return PendingDevice{}, errors.New("device ID is reserved for the local controller worker")
-	}
 	if len(request.DeviceName) == 0 || len(request.DeviceName) > MaxDeviceNameBytes {
 		return PendingDevice{}, errors.New("device name must contain between 1 and 96 bytes")
 	}
@@ -490,9 +485,10 @@ func (a *Authority) RevokeDevice(deviceID string) error {
 	delete(a.computePolicies, deviceID)
 	previousTasks := make(map[string]workload.Task)
 	for id, task := range a.workloadTasks {
-		if task.AssignedDeviceID == deviceID && (task.Status == workload.StatusRunning || task.Status == workload.StatusCancelRequested) {
+		if !task.AssignedController && task.AssignedDeviceID == deviceID && (task.Status == workload.StatusRunning || task.Status == workload.StatusCancelRequested) {
 			previousTasks[id] = task
 			task.AssignedDeviceID = ""
+			task.AssignedController = false
 			task.LeaseExpiresAt = time.Time{}
 			if task.Status == workload.StatusCancelRequested {
 				task.Status = workload.StatusCancelled
@@ -563,7 +559,9 @@ func (a *Authority) SaveResourceSnapshot(deviceID string, snapshot resources.Sna
 	}
 	previous, hadPrevious := a.resourceSnapshots[deviceID]
 	a.resourceSnapshots[deviceID] = snapshot
-	a.lastSeen[deviceID] = a.now().UTC()
+	if !isController {
+		a.lastSeen[deviceID] = a.now().UTC()
+	}
 	if err := a.saveLocked(); err != nil {
 		if hadPrevious { a.resourceSnapshots[deviceID] = previous } else { delete(a.resourceSnapshots, deviceID) }
 		return fmt.Errorf("persist member resource report: %w", err)
@@ -724,13 +722,21 @@ func (a *Authority) CancelWorkloadTask(taskID string) error {
 }
 
 func (a *Authority) ClaimWorkloadTask(deviceID string, capacity workload.ClaimRequest) (*workload.Task, error) {
+	return a.claimWorkloadTask(deviceID, false, capacity)
+}
+
+func (a *Authority) ClaimControllerWorkloadTask(capacity workload.ClaimRequest) (*workload.Task, error) {
+	return a.claimWorkloadTask("", true, capacity)
+}
+
+func (a *Authority) claimWorkloadTask(deviceID string, isController bool, capacity workload.ClaimRequest) (*workload.Task, error) {
 	if capacity.CPUWorkers < 1 || capacity.CPUWorkers > 64 || capacity.MemoryLimitBytes < workload.MinimumMemory {
 		return nil, errors.New("worker capacity is invalid")
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var approvedPolicy workload.Policy
-	if deviceID == ControllerWorkerID {
+	if isController {
 		if !a.controllerComputePolicySet || !a.controllerComputePolicy.Enabled {
 			return nil, errors.New("controller has not enabled compute sharing")
 		}
@@ -756,6 +762,7 @@ func (a *Authority) ClaimWorkloadTask(deviceID string, capacity workload.ClaimRe
 		if (item.Status == workload.StatusRunning || item.Status == workload.StatusCancelRequested) && !item.LeaseExpiresAt.IsZero() && !item.LeaseExpiresAt.After(now) {
 			previous[id] = item
 			item.AssignedDeviceID = ""
+			item.AssignedController = false
 			item.LeaseExpiresAt = time.Time{}
 			if item.Status == workload.StatusCancelRequested {
 				item.Status = workload.StatusCancelled
@@ -773,7 +780,9 @@ func (a *Authority) ClaimWorkloadTask(deviceID string, capacity workload.ClaimRe
 		}
 	}
 	for _, item := range a.workloadTasks {
-		if item.Status == workload.StatusRunning && item.AssignedDeviceID == deviceID && item.LeaseExpiresAt.After(now) {
+		assignedToThisWorker := (isController && item.AssignedController) ||
+			(!isController && !item.AssignedController && item.AssignedDeviceID == deviceID)
+		if item.Status == workload.StatusRunning && assignedToThisWorker && item.LeaseExpiresAt.After(now) {
 			if changed {
 				if err := a.saveLocked(); err != nil {
 					for id, prior := range previous { a.workloadTasks[id] = prior }
@@ -812,6 +821,7 @@ func (a *Authority) ClaimWorkloadTask(deviceID string, capacity workload.ClaimRe
 		}
 		candidate.Status = workload.StatusRunning
 		candidate.AssignedDeviceID = deviceID
+		candidate.AssignedController = isController
 		candidate.LeaseExpiresAt = now.Add(workload.LeaseDuration)
 		candidate.Attempts++
 		candidate.UpdatedAtUTC = now
@@ -836,6 +846,14 @@ func (a *Authority) ClaimWorkloadTask(deviceID string, capacity workload.ClaimRe
 }
 
 func (a *Authority) CompleteWorkloadTask(deviceID, taskID string, completion workload.Completion) error {
+	return a.completeWorkloadTask(deviceID, false, taskID, completion)
+}
+
+func (a *Authority) CompleteControllerWorkloadTask(taskID string, completion workload.Completion) error {
+	return a.completeWorkloadTask("", true, taskID, completion)
+}
+
+func (a *Authority) completeWorkloadTask(deviceID string, isController bool, taskID string, completion workload.Completion) error {
 	if len(completion.Result) > workload.MaxResultBytes {
 		return errors.New("workload result exceeds the size limit")
 	}
@@ -851,12 +869,15 @@ func (a *Authority) CompleteWorkloadTask(deviceID, taskID string, completion wor
 	if !exists {
 		return errors.New("workload task was not found")
 	}
-	if task.AssignedDeviceID != deviceID || (task.Status != workload.StatusRunning && task.Status != workload.StatusCancelRequested) {
+	if (isController && !task.AssignedController) ||
+		(!isController && (task.AssignedController || task.AssignedDeviceID != deviceID)) ||
+		(task.Status != workload.StatusRunning && task.Status != workload.StatusCancelRequested) {
 		return errors.New("workload task is not assigned to this active worker")
 	}
 	task.UpdatedAtUTC = a.now().UTC()
 	task.LeaseExpiresAt = time.Time{}
 	task.AssignedDeviceID = ""
+	task.AssignedController = false
 	if task.Status == workload.StatusCancelRequested {
 		task.Status = workload.StatusCancelled
 		task.Result = nil
@@ -910,7 +931,7 @@ func (a *Authority) SetControllerComputePolicy(policy workload.Policy) error {
 	a.controllerComputePolicySet = true
 	if !policy.Enabled {
 		for id, task := range a.workloadTasks {
-			if task.AssignedDeviceID == ControllerWorkerID && task.Status == workload.StatusRunning {
+			if task.AssignedController && task.Status == workload.StatusRunning {
 				previousTasks[id] = task
 				task.Status = workload.StatusCancelRequested
 				task.UpdatedAtUTC = a.now().UTC()
