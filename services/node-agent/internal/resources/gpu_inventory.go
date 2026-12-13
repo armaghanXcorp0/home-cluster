@@ -17,7 +17,17 @@ func collectNvidiaGPUs(ctx context.Context) ([]GPUDevice, error) {
 		"--format=csv,noheader,nounits").Output()
 	if err != nil {
 		if ctx.Err() != nil { return nil, ctx.Err() }
-		return nil, nil // Optional tool; base OS inventory remains useful.
+		// Older drivers may not support every telemetry query field. Retry the
+		// basic identity query so a working adapter is not hidden by that gap.
+		fallbackCtx, fallbackCancel := context.WithTimeout(ctx, 2*time.Second)
+		output, err = exec.CommandContext(fallbackCtx, "nvidia-smi",
+			"--query-gpu=name,pci.bus_id,memory.total,driver_version",
+			"--format=csv,noheader,nounits").Output()
+		fallbackCancel()
+		if err != nil {
+			if ctx.Err() != nil { return nil, ctx.Err() }
+			return nil, nil // Optional tool; base OS inventory remains useful.
+		}
 	}
 	return parseNvidiaSMIOutput(string(output)), nil
 }
