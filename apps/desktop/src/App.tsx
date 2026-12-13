@@ -183,6 +183,7 @@ function App() {
 
   const refreshTrainingRuntime = useCallback(async () => {
     if (agentState !== "connected") {
+      setTrainingRuntimeLoading(false);
       setTrainingRuntime(null);
       setTrainingRuntimeError("Connect the local HomeCluster agent to inspect this computer's training runtime.");
       return;
