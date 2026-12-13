@@ -2,9 +2,9 @@
 
 ## Status and scope
 
-This document describes the first training-math milestone in HomeCluster. The Go package at services/node-agent/internal/trainingcore implements a deterministic CPU reference model and an in-process data-parallel simulation.
+This document describes the experimental CPU training vertical slice in HomeCluster. The Go package at services/node-agent/internal/trainingcore implements the deterministic reference model and data-parallel math. The pairing/workload packages now relay one immutable gradient task per rank to separate opted-in computers over the existing mTLS worker channel, verify every result on the controller, aggregate a completed global step, apply SGD and commit a checkpoint artifact.
 
-This is **not** a production LLM, Transformer, distributed runtime, or proof that training is already running across physical computers. It exists to test dataset partitioning, gradient correctness, stale-model rejection, aggregation and optimizer updates before connecting separate nodes.
+This is **not** a production LLM, Transformer or shared-memory distributed runtime. The code path is wired for separate computers, but physical Pop!_OS/Windows LAN execution and performance have not yet been accepted.
 
 ## Model definition
 
@@ -31,7 +31,7 @@ Each worker computes a mean gradient against the same model digest and reports i
 
 Gradients are combined by sample count rather than by an unweighted average of workers. The optimizer applies the aggregated gradient once and clips its global L2 norm. A new step is calculated only after the model has changed and received a new digest.
 
-The current RunDataParallelStep helper executes this flow sequentially inside one process. It is intentionally the numerical reference for a later worker-to-controller implementation; it does not open sockets or call the existing CPU matrix-multiply task API.
+The RunDataParallelStep helper remains the serial numerical reference. The live distributed path uses NewTinyByteLMGradientBatch to create one immutable task per rank. Each opted-in computer claims one rank through the persistent worker queue and may use multiple local CPU workers for its rank. The controller independently recomputes the worker gradient from that task's model/data payload, accepts only a matching result, sample-weights all ranks and performs one global SGD update. No raw Gloo/NCCL/TCPStore listener is opened.
 
 ## Bounds
 
@@ -57,21 +57,22 @@ Passing these tests proves only the in-process reference math. It does not prove
 
 The trainingcore package also defines a bounded, versioned checkpoint envelope. EncodeCheckpoint and DecodeCheckpoint validate the model digest, dataset and tokenizer digests, runner version, committed step, rank count, data cursor and SGD settings. The payload has its own SHA-256 and unknown JSON fields are rejected.
 
-SaveCheckpointArtifact and LoadCheckpointArtifact connect the codec to the existing verified artifact store. They save a private or cluster-visible checkpoint artifact and re-verify chunk hashes, whole-file digest and checkpoint envelope on read-back. Automatic committed-step writes, interrupted coordinator restoration and worker-state replay remain future work.
+SaveCheckpointArtifact and LoadCheckpointArtifact connect the codec to the existing verified artifact store. The controller now writes a cluster-visible, content-addressed checkpoint after every committed global step and stores its digest with the durable training-run state. On controller restart, the authority state restores run records and queued/in-flight task records; expired worker leases are requeued or failed under the existing retry policy. Restoring a run from an artifact after the authority-state file is lost or corrupted remains future work.
 
 ## Gradient wire format
 
 The trainingcore package includes a bounded binary gradient codec for the later mTLS relay. It uses a versioned HCG1 envelope, a strict JSON metadata header (run ID, global step, model digest, rank, sample count and loss), followed by fixed-shape little-endian float64 tensors. Decoding enforces exact byte length, known header fields, fixed tensor counts, supported rank/sample bounds and finite values. The current payload is comfortably below 128 KiB.
 
-This codec is transport-ready data formatting only. No controller endpoint or separate-computer gradient exchange is wired in yet.
+The HCG1 codec is a format prototype and is not the current transport encoding. The live worker queue currently sends bounded JSON gradient results inside the existing authenticated TLS connection; the controller validates the exact run, step, model digest, rank, sample count, tensor shapes and finite values. A future optimization may switch the mTLS relay to HCG1 after compatibility tests.
 
 ## Required next integrations
 
 1. Add a fixed, versioned training runner; never accept arbitrary uploaded scripts.
 2. Add immutable run specifications pinned to dataset, tokenizer, model and runner digests.
-3. Carry gradients over the existing authenticated mTLS member transport with bounded binary serialization and per-rank leases.
-4. Connect the verified checkpoint codec to artifact storage, persist each committed global step atomically, and restore the coordinator and worker cursors after interruption.
-5. Prove two physical nodes match this reference within a documented numeric tolerance before enabling GPU or model/tensor parallel modes.
+3. Replace the current bounded JSON gradient result with the HCG1 binary codec when measured transport savings justify the extra format/versioning complexity.
+4. Add unattended multi-step/epoch orchestration, cancellation and an explicit pause/resume UI around the existing one-step coordinator.
+5. Add checkpoint-based fallback restoration when the authority-state file is missing or corrupt.
+6. Qualify two physical nodes on Pop!_OS/Windows against this reference within a documented numeric tolerance before enabling any GPU or model/tensor parallel mode.
 
 ## Hardware note
 
