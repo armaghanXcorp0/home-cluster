@@ -1388,7 +1388,7 @@ function App() {
               </label>
               <label className="workload-form-field" htmlFor="training-world-size">
                 <span>Worker shards</span>
-                <input id="training-world-size" className="workload-input" type="number" min={1} max={64} value={trainingWorldSize} max={Math.max(1, onlineTrainingWorkers)} onChange={(event) => setTrainingWorldSize(Math.max(1, Math.min(Math.max(1, onlineTrainingWorkers), Number(event.target.value) || 1)))} />
+                <input id="training-world-size" className="workload-input" type="number" min={1} value={trainingWorldSize} max={Math.max(1, onlineTrainingWorkers)} onChange={(event) => setTrainingWorldSize(Math.max(1, Math.min(Math.max(1, onlineTrainingWorkers), Number(event.target.value) || 1)))} />
                 <small>One gradient rank per online opted-in computer. Each computer keeps its own full model replica; RAM is not pooled.</small>
               </label>
               <div className="workload-action-row">
