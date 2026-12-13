@@ -24,6 +24,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairtransport"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/storage"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingruntime"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workerprocess"
 )
@@ -79,6 +80,7 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/resources", server.handleResources)
 	mux.HandleFunc("/v1/resources/sharing", server.handleResourceSharing)
 	mux.HandleFunc("/v1/compute/policy", server.handleComputePolicy)
+	mux.HandleFunc("/v1/training/runtime", server.handleTrainingRuntime)
 	mux.HandleFunc("/v1/tasks", server.handleTasks)
 	mux.HandleFunc("/v1/tasks/", server.handleTask)
 	mux.HandleFunc("/v1/storage/shares", server.handleStorageShares)
@@ -95,7 +97,7 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 		Handler:           server.authenticated(mux),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      15 * time.Second,
+		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    8 << 10,
 	}
@@ -363,6 +365,18 @@ func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, snapshot)
 }
 
+
+
+func (s *Server) handleTrainingRuntime(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 21*time.Second)
+	defer cancel()
+	writeJSON(w, trainingruntime.Probe(ctx))
+}
 
 func (s *Server) handleComputePolicy(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
