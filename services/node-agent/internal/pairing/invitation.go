@@ -149,6 +149,7 @@ type Authority struct {
 	controllerComputePolicy workload.Policy
 	controllerComputePolicySet bool
 	trainingRuns map[string]TrainingRun
+	checkpointSaver func(TrainingRun) (string, error)
 	statePath      string
 	now            func() time.Time
 }
@@ -182,6 +183,7 @@ func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
 		workloadTasks: make(map[string]workload.Task),
 		computePolicies: make(map[string]workload.Policy),
 		trainingRuns: make(map[string]TrainingRun),
+		checkpointSaver: saveTrainingRunCheckpoint,
 		now:            time.Now,
 	}
 }
