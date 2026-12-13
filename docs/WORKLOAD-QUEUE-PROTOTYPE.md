@@ -25,16 +25,21 @@ On the computer that will own the cluster:
 - Join the other computer with that invitation.
 - Approve the pending computer on the controller.
 
-### 2. Opt in from a worker
+### 2. Opt in on the controller and workers
 
-On the joining computer:
+On the controller computer:
+
+- Open **Resources**.
+- Under **Use the controller computer as a worker**, enable **Allow HomeCluster to run approved compute tasks on this computer**.
+- Choose CPU workers and a memory task budget, then save.
+
+On every joining computer that should contribute:
 
 - Open **Resources**.
 - Under **Compute contribution**, enable **Allow HomeCluster to run approved compute tasks on this computer**.
-- Choose the number of CPU workers. It cannot exceed the computer's reported logical processor count.
-- Choose a memory budget in MB and save the settings.
+- Choose CPU workers and a memory task budget, then save.
 
-Compute sharing is off by default. A worker sends its current policy to the controller through mTLS. When the policy is disabled, the controller will not issue new tasks to that member. Disabling sharing while a task is running marks that task for cancellation; the built-in task observes cancellation when it finishes or its lease expires.
+Compute sharing is off by default on every computer. The controller stores member opt-in policies and refuses task claims until the member has synchronized an enabled policy over mTLS. The controller host's own policy is stored in the protected cluster authority state. Disabling a policy prevents new claims and marks that computer's active task for cancellation; the bounded built-in task finishes or its lease expires before the task is fully cancelled.
 
 ### 3. Queue a test job
 
@@ -76,8 +81,10 @@ This is a CPU task-dispatch prototype, not a distributed-memory machine or distr
 
 Use at least one controller and one worker on the same private LAN. Record OS version, CPU model, available RAM, router/Wi-Fi or Ethernet mode, application build and test time in `PHYSICAL-ACCEPTANCE-REPORT.md`.
 
+- [ ] Controller host cannot claim work before its own opt-in.
 - [ ] Member remains unable to claim a task before opt-in.
 - [ ] Disabled policy is synchronized to the controller and cannot claim work.
+- [ ] Controller host and joined members can claim separate shards from the same batch concurrently.
 - [ ] A valid matrix batch is split into row shards and different workers claim distinct ranges concurrently over mTLS.
 - [ ] The controller joins ordered row ranges into the same digest as a single-computer matrix calculation.
 - [ ] Controller verification accepts an unchanged result and rejects a tampered digest.
