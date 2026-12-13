@@ -874,6 +874,23 @@ func (a *Authority) claimWorkloadTask(deviceID string, isController bool, capaci
 		return queued[i].CreatedAtUTC.Before(queued[j].CreatedAtUTC)
 	})
 	for _, candidate := range queued {
+		if candidate.Kind == workload.KindTinyByteLMGradient {
+			alreadyContributed := false
+			for _, previousTask := range a.workloadTasks {
+				if previousTask.BatchID != candidate.BatchID || previousTask.Kind != workload.KindTinyByteLMGradient ||
+					previousTask.Status != workload.StatusCompleted {
+					continue
+				}
+				if (isController && previousTask.CompletedController) ||
+					(!isController && !previousTask.CompletedController && previousTask.CompletedDeviceID == deviceID) {
+					alreadyContributed = true
+					break
+				}
+			}
+			if alreadyContributed {
+				continue
+			}
+		}
 		requiredMemory, err := workload.EstimatedMemoryBytesForWorkers(candidate, capacity.CPUWorkers)
 		if err != nil {
 			candidate.Status = workload.StatusFailed
@@ -963,6 +980,8 @@ func (a *Authority) completeWorkloadTask(deviceID string, isController bool, tas
 		}
 		task.Status = workload.StatusCompleted
 		task.Result = append(json.RawMessage(nil), completion.Result...)
+		task.CompletedDeviceID = deviceID
+		task.CompletedController = isController
 		task.Error = ""
 	}
 	previous := a.workloadTasks[taskID]
