@@ -406,3 +406,35 @@ button:disabled { cursor: not-allowed; }
 .resource-gpu-panel { min-height: 0; margin-top: 14px; }
 .resource-gpu-panel .panel-heading { margin-bottom: 4px; }
 .resource-gpu-panel .resource-list-row:first-child { border-top: 1px solid #eff2f6; }
+
+
+/* Distributed compute contribution and workload queue */
+.compute-policy-panel { margin-bottom: 14px; }
+.compute-policy-panel .panel-heading { margin-bottom: 12px; }
+.compute-policy-fields, .workload-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 14px 0; }
+.compute-policy-field, .workload-form-field { display: grid; gap: 7px; color: #53627a; font-size: 10px; font-weight: 750; }
+.compute-policy-field small, .workload-form-field small { color: #929db0; font-size: 8px; font-weight: 500; line-height: 1.5; }
+.workload-input { width: 100%; min-height: 38px; border: 1px solid #e6ebf3; border-radius: 8px; padding: 0 11px; color: #263651; background: #fbfcff; font-size: 11px; outline: none; }
+.workload-input:focus { border-color: #9aaef5; box-shadow: 0 0 0 3px #4668e814; }
+.compute-policy-panel > .button { margin-top: 12px; }
+.workloads-content { max-width: 1120px; }
+.workload-create-panel, .workload-queue-panel { margin-bottom: 14px; padding: 18px; }
+.workload-create-panel .panel-heading, .workload-queue-panel .panel-heading { margin-bottom: 12px; }
+.workload-action-row { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; }
+.workload-task-list { display: flex; flex-direction: column; gap: 0; }
+.workload-task-row { padding: 14px 0; border-top: 1px solid #edf0f5; }
+.workload-task-row:first-child { border-top: 0; }
+.workload-task-heading { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.workload-task-heading > div { min-width: 0; display: grid; gap: 5px; }
+.workload-task-heading strong { color: #293a57; font-size: 11px; }
+.workload-task-heading span:not(.member-status) { color: #909bad; font-size: 8px; }
+.workload-task-meta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; color: #8d99ad; font-size: 8px; }
+.workload-task-actions { margin-top: 10px; }
+.workload-result { display: grid; gap: 5px; margin-top: 10px; padding: 10px; border-radius: 8px; background: #f5f8ff; color: #4a5f8b; font-size: 8px; }
+.workload-result strong { color: #3d7f6e; font-size: 9px; }
+.workload-result code { overflow-wrap: anywhere; color: #556681; font-size: 8px; }
+.workload-result span { color: #8995a8; }
+@media (max-width: 900px) {
+  .compute-policy-fields, .workload-form-grid { grid-template-columns: 1fr; }
+  .workload-create-panel, .workload-queue-panel { padding: 14px; }
+}
