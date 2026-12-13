@@ -374,7 +374,9 @@ func RunControllerWorkerOnce(ctx context.Context, authority *pairing.Authority) 
 	if !configured || !policy.Enabled {
 		return nil
 	}
-	if availability := workerprocess.Availability(); !availability.Available {
+	availability := workerprocess.Availability()
+	authority.SetControllerWorkerAvailability(availability.Available)
+	if !availability.Available {
 		return fmt.Errorf("controller worker is paused because OS resource enforcement is unavailable: %s", availability.Note)
 	}
 	snapshot, err := resources.Collect(ctx)
