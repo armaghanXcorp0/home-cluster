@@ -45,7 +45,7 @@ On the controller computer:
 - Choose a deterministic seed.
 - Select **Add workload to queue**.
 
-The state should move from **QUEUED** to **RUNNING** to **COMPLETED** when an eligible member claims and finishes it. The completed result includes a SHA-256 digest and operation count. The controller independently computes the expected digest; a mismatch is rejected.
+The Workloads screen shows one batch and its row-shard tasks. Different members can process separate row ranges concurrently. Each shard moves from **QUEUED** to **RUNNING** to **COMPLETED** when an eligible worker claims and finishes it. The controller independently recomputes every shard and only combines contiguous, verified row ranges into the final matrix digest; a mismatch or missing range cannot produce a successful batch.
 
 A queued task can be cancelled immediately. A running task receives a cancellation request and is marked cancelled after the worker reports completion or its lease expires.
 
@@ -63,7 +63,7 @@ A queued task can be cancelled immediately. A running task receives a cancellati
 
 This is a CPU task-dispatch prototype, not a distributed-memory machine or distributed LLM trainer:
 
-- One matrix task runs on one worker at a time. It is not split across all computers as one shared calculation.
+- The matrix benchmark is split into independent row-range tasks which can run concurrently on multiple computers. This demonstrates distributed CPU scheduling, but it is not an LLM algorithm or a distributed training framework.
 - Actual RAM remains separate on each computer.
 - The CPU worker count limits HomeCluster's own goroutines; it does not reserve CPU time or hard-throttle unrelated processes.
 - The memory budget is an application-level task admission estimate. It is not an OS-enforced memory ceiling and cannot prevent other processes from consuming RAM.
@@ -78,7 +78,8 @@ Use at least one controller and one worker on the same private LAN. Record OS ve
 
 - [ ] Member remains unable to claim a task before opt-in.
 - [ ] Disabled policy is synchronized to the controller and cannot claim work.
-- [ ] A valid matrix job is claimed and completes over mTLS.
+- [ ] A valid matrix batch is split into row shards and different workers claim distinct ranges concurrently over mTLS.
+- [ ] The controller joins ordered row ranges into the same digest as a single-computer matrix calculation.
 - [ ] Controller verification accepts an unchanged result and rejects a tampered digest.
 - [ ] CPU worker count above local logical processors is rejected.
 - [ ] A job exceeding the declared memory budget is not assigned.
