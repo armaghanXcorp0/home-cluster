@@ -46,6 +46,7 @@ func NewServer(hostname string, port int, authority AuthorityProvider) (*Server,
 	mux.HandleFunc("/v1/peer/health", s.handlePeerHealth)
 	mux.HandleFunc("/v1/controller/health", s.handleControllerHealth)
 	mux.HandleFunc("/v1/controller/resources", s.handleControllerResources)
+	mux.HandleFunc("/v1/controller/compute/policy", s.handleControllerComputePolicy)
 	mux.HandleFunc("/v1/controller/tasks/claim", s.handleControllerTaskClaim)
 	mux.HandleFunc("/v1/controller/tasks/", s.handleControllerTaskComplete)
 	mux.HandleFunc("/v1/member/leave", s.handleMemberLeave)
@@ -274,6 +275,47 @@ func (s *Server) handleControllerResources(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusNoContent)
 }
 
+
+
+func (s *Server) handleControllerComputePolicy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		w.Header().Set("Allow", http.MethodPut)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		http.Error(w, "approved device certificate required", http.StatusUnauthorized)
+		return
+	}
+	authority, err := s.authority()
+	if err != nil {
+		http.Error(w, "cluster is not initialized on this computer", http.StatusServiceUnavailable)
+		return
+	}
+	deviceID, err := authority.VerifyMemberCertificate(r.TLS.PeerCertificates[0].Raw, time.Now())
+	if err != nil || !authority.MarkSeen(deviceID) {
+		http.Error(w, "device membership is not active", http.StatusForbidden)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var policy workload.Policy
+	if err := decoder.Decode(&policy); err != nil {
+		http.Error(w, "invalid member compute policy", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "compute policy must contain one JSON object", http.StatusBadRequest)
+		return
+	}
+	if err := authority.SetMemberComputePolicy(deviceID, policy); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
 
 func (s *Server) handleControllerTaskClaim(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
