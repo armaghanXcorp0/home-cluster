@@ -200,7 +200,7 @@ func TestComputeGradientMatchesFiniteDifference(t *testing.T) {
 		t.Fatal(err)
 	}
 	const epsilon = 1e-6
-	check := func(name string, target *[]float64, index int, analytical float64) {
+	check := func(name string, index int, analytical float64) {
 		t.Helper()
 		plus := copyModel(model)
 		minus := copyModel(model)
@@ -230,9 +230,9 @@ func TestComputeGradientMatchesFiniteDifference(t *testing.T) {
 	}
 
 	embeddingIndex := 17*DefaultEmbeddingDim + 4
-	check("embedding", &model.Embedding, embeddingIndex, gradient.Embedding[embeddingIndex])
+	check("embedding", embeddingIndex, gradient.Embedding[embeddingIndex])
 	outputIndex := 4*VocabularySize + 42
-	check("output", &model.OutputWeight, outputIndex, gradient.OutputWeight[outputIndex])
+	check("output", outputIndex, gradient.OutputWeight[outputIndex])
 	biasIndex := 88
-	check("bias", &model.OutputBias, biasIndex, gradient.OutputBias[biasIndex])
+	check("bias", biasIndex, gradient.OutputBias[biasIndex])
 }
