@@ -730,6 +730,7 @@ function App() {
                             <span>RAM <strong>{formatPercent(report.memory.used_percent)}</strong></span>
                             <span>System disk <strong>{report.disks.length ? formatPercent(report.disks[0].used_percent) : "Unavailable"}</strong></span>
                             <span>Memory <strong>{formatBytes(report.memory.used_bytes)} / {formatBytes(report.memory.total_bytes)}</strong></span>
+                            <span>GPU <strong>{report.gpus?.length ? report.gpus.map((gpu) => `${gpu.name}${gpu.vram_total_bytes ? ` · ${formatBytes(gpu.vram_total_bytes)}` : ""}`).join(", ") : "Not detected"}</strong></span>
                           </div>
                         </div>
                       );

@@ -391,7 +391,7 @@ button:disabled { cursor: not-allowed; }
 .resource-member-heading > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .resource-member-heading strong { color: #53627a; font-size: 9px; overflow-wrap: anywhere; }
 .resource-member-heading span { color: #929db0; font-size: 8px; }
-.resource-member-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 11px; }
+.resource-member-metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 11px; }
 .resource-member-metrics > span { display: flex; flex-direction: column; gap: 5px; padding: 9px; border: 1px solid #edf0f6; border-radius: 8px; color: #929db0; font-size: 8px; }
 .resource-member-metrics strong { color: #53627a; font-size: 10px; overflow-wrap: anywhere; }
 @media (max-width: 1050px) { .resource-member-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
