@@ -280,6 +280,7 @@ fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<V
         || path == "/v1/training/runtime"
         || path == "/v1/training/steps"
         || path == "/v1/training/runs"
+        || path == "/v1/training/restore"
         || path == "/v1/tasks"
         || path.strip_prefix("/v1/tasks/").map(|tail| {
             let parts: Vec<&str> = tail.split('/').collect();
@@ -623,6 +624,30 @@ fn create_tiny_lm_training_step(run_id: String, seed: i64, world_size: usize, te
             "run_id": run_id,
             "seed": seed,
             "world_size": world_size,
+            "text": text,
+        })),
+    )
+}
+
+#[tauri::command]
+fn restore_tiny_lm_training_run(run_id: String, checkpoint_sha256: String, text: String) -> Result<Value, String> {
+    if run_id.trim().is_empty() || run_id.len() > 128 {
+        return Err("Training run ID must contain between 1 and 128 UTF-8 bytes.".to_string());
+    }
+    if checkpoint_sha256.len() != 64
+        || !checkpoint_sha256.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err("Checkpoint SHA-256 must contain 64 lowercase hexadecimal characters.".to_string());
+    }
+    if text.len() < 2 || text.len() > 16384 {
+        return Err("Training text must contain between 2 and 16,384 UTF-8 bytes.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        "/v1/training/restore",
+        Some(serde_json::json!({
+            "run_id": run_id,
+            "checkpoint_sha256": checkpoint_sha256,
             "text": text,
         })),
     )
@@ -979,6 +1004,7 @@ fn main() {
             create_matrix_workload,
             create_tiny_lm_training_step,
             list_tiny_lm_training_runs,
+            restore_tiny_lm_training_run,
             cancel_workload_task,
             pick_artifact_file,
             stage_artifact_file,
