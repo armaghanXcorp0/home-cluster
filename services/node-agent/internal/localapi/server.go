@@ -25,6 +25,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairtransport"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/storage"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingruntime"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workerprocess"
@@ -551,12 +552,39 @@ func (s *Server) handleTrainingStep(w http.ResponseWriter, r *http.Request) {
 	}
 	if err:=decoder.Decode(&request); err!=nil { http.Error(w,"invalid training step request",http.StatusBadRequest); return }
 	if err:=decoder.Decode(&struct{}{}); err!=io.EOF { http.Error(w,"training request must contain one JSON object",http.StatusBadRequest); return }
-	corpus, err := trainingcore.BuildDocumentCorpus([]byte(request.Text))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+	trainingInput := []byte(request.Text)
+	for _, existingRun := range authority.ListTrainingRuns() {
+		if existingRun.RunID == request.RunID && existingRun.RunnerVersion == trainingcore.LegacyTinyByteLMRunnerVersion {
+			// Existing v1 runs are pinned to the original raw byte stream.
+			break
+		}
+		corpus, corpusErr := trainingcore.BuildDocumentCorpus(trainingInput)
+		if corpusErr != nil {
+			http.Error(w, corpusErr.Error(), http.StatusBadRequest)
+			return
+		}
+		trainingInput = corpus
+		break
 	}
-	run, tasks, err := authority.QueueTinyByteLMTrainingStep(request.RunID, request.Seed, corpus, request.WorldSize)
+	if len(trainingInput) == len([]byte(request.Text)) && string(trainingInput) == request.Text {
+		// New runs also pass through the canonical document builder.
+		isLegacy := false
+		for _, existingRun := range authority.ListTrainingRuns() {
+			if existingRun.RunID == request.RunID && existingRun.RunnerVersion == trainingcore.LegacyTinyByteLMRunnerVersion {
+				isLegacy = true
+				break
+			}
+		}
+		if !isLegacy {
+			var corpusErr error
+			trainingInput, corpusErr = trainingcore.BuildDocumentCorpus(trainingInput)
+			if corpusErr != nil {
+				http.Error(w, corpusErr.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+	}
+	run, tasks, err := authority.QueueTinyByteLMTrainingStep(request.RunID, request.Seed, trainingInput, request.WorldSize)
 	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w,map[string]any{"run":run,"batch_id":run.CurrentBatchID,"shard_count":len(tasks),"tasks":tasks})
