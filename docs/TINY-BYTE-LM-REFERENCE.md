@@ -77,3 +77,10 @@ The HCG1 codec is a format prototype and is not the current transport encoding. 
 ## Hardware note
 
 Data parallelism requires every participating worker to hold the complete model replica and its optimizer state. It does not pool RAM. The current reference model is intentionally tiny; model/tensor parallelism is a separate future milestone for models that do not fit on an individual device.
+
+
+## Multiple source documents
+
+The desktop text field accepts several documents separated by blank lines. Input is validated as UTF-8 and canonicalized: line endings become LF, line breaks inside a paragraph remain ordinary bytes, and independent documents are separated internally by a reserved non-UTF-8 boundary marker. Epoch shuffling includes every valid within-document adjacent-byte sample exactly once and excludes pairs that touch a boundary marker. Checkpoint restore accepts the original text entered in the UI and rebuilds the same canonical corpus before comparing the dataset digest.
+
+This remains a byte-level next-byte model. It does not add semantic document metadata, a train/validation split, a vocabulary/subword tokenizer or a Transformer.

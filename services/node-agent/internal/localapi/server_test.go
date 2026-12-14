@@ -618,3 +618,45 @@ func TestControllerRecoveryBackupExportAndRestoreThroughLocalAPI(t *testing.T) {
 		t.Fatalf("restore must not overwrite an existing cluster: status=%d body=%s", overwrite.Code, overwrite.Body.String())
 	}
 }
+
+
+func TestAutomaticTrainingAPIKeepsDocumentBoundariesInWorkerShards(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("c", 64)
+	server, err := NewServer(token, "document-boundary-test", inventory.Collect)
+	if err != nil { t.Fatal(err) }
+	if _, err := server.clusterStore.Create("Document Boundary Test"); err != nil { t.Fatal(err) }
+	authority, err := server.PairingAuthority()
+	if err != nil { t.Fatal(err) }
+	authority.SetControllerWorkerAvailability(true)
+	if err := authority.SetControllerComputePolicy(workload.Policy{
+		Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 128 << 20,
+	}); err != nil { t.Fatal(err) }
+	request := httptest.NewRequest(http.MethodPost, "/v1/training/start", strings.NewReader(
+		`{"run_id":"document-run","seed":9,"world_size":2,"text":"first document alpha\n\nsecond document omega","target_steps":1}`,
+	))
+	request.RemoteAddr = "127.0.0.1:50000"
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.http.Handler.ServeHTTP(response, request)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("document training start status=%d body=%s", response.Code, response.Body.String())
+	}
+	var result struct {
+		Tasks []workload.Task `json:"tasks"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil { t.Fatal(err) }
+	if len(result.Tasks) != 2 { t.Fatalf("got %d worker tasks, want 2", len(result.Tasks)) }
+	for _, task := range result.Tasks {
+		var payload workload.TinyByteLMGradientPayload
+		if err := json.Unmarshal(task.Payload, &payload); err != nil { t.Fatal(err) }
+		if len(payload.Pairs) == 0 || len(payload.Pairs)%2 != 0 {
+			t.Fatalf("worker rank %d did not receive packed byte pairs", payload.Rank)
+		}
+		for index:=0; index<len(payload.Pairs); index++ {
+			if payload.Pairs[index] == trainingcore.DocumentBoundaryByte {
+				t.Fatalf("document boundary marker leaked into rank %d payload", payload.Rank)
+			}
+		}
+	}
+}

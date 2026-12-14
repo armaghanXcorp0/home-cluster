@@ -551,8 +551,13 @@ func (s *Server) handleTrainingStep(w http.ResponseWriter, r *http.Request) {
 	}
 	if err:=decoder.Decode(&request); err!=nil { http.Error(w,"invalid training step request",http.StatusBadRequest); return }
 	if err:=decoder.Decode(&struct{}{}); err!=io.EOF { http.Error(w,"training request must contain one JSON object",http.StatusBadRequest); return }
-	run, tasks, err := authority.QueueTinyByteLMTrainingStep(request.RunID,request.Seed,[]byte(request.Text),request.WorldSize)
-	if err!=nil { http.Error(w,err.Error(),http.StatusBadRequest); return }
+	corpus, err := trainingcore.BuildDocumentCorpus([]byte(request.Text))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	run, tasks, err := authority.QueueTinyByteLMTrainingStep(request.RunID, request.Seed, corpus, request.WorldSize)
+	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w,map[string]any{"run":run,"batch_id":run.CurrentBatchID,"shard_count":len(tasks),"tasks":tasks})
 }
@@ -627,7 +632,12 @@ func (s *Server) handleTrainingStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "training request must contain one JSON object", http.StatusBadRequest)
 		return
 	}
-	run, tasks, err := authority.StartTinyByteLMTrainingRun(request.RunID, request.Seed, []byte(request.Text), request.WorldSize, request.TargetSteps)
+	corpus, err := trainingcore.BuildDocumentCorpus([]byte(request.Text))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	run, tasks, err := authority.StartTinyByteLMTrainingRun(request.RunID, request.Seed, corpus, request.WorldSize, request.TargetSteps)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

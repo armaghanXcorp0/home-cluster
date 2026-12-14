@@ -131,6 +131,23 @@ type MatrixBatchSummary = {
   updated_at_utc: string;
 };
 
+function countTrainingSamples(text: string): number {
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const documents: string[] = [];
+  let current: string[] = [];
+  const flush = () => {
+    if (current.length > 0) documents.push(current.join("\n"));
+    current = [];
+  };
+  for (const line of normalized.split("\n")) {
+    if (line.trim().length === 0) flush();
+    else current.push(line);
+  }
+  flush();
+  const encoder = new TextEncoder();
+  return documents.reduce((total, document) => total + Math.max(0, encoder.encode(document).length - 1), 0);
+}
+
 function App() {
   const [screen, setScreen] = useState<Screen>("overview");
   const [autostartEnabled, setAutostartEnabled] = useState(false);
@@ -853,7 +870,8 @@ function App() {
 
   const reportingMembers = clusterMembers.filter((device) => device.status === "active" && device.resource_snapshot);
   const trainingByteCount = new TextEncoder().encode(trainingText).length;
-  const maxTrainingWorkers = Math.max(1, Math.min(onlineTrainingWorkers || 1, trainingByteCount - 1));
+  const trainingSampleCount = countTrainingSamples(trainingText);
+  const maxTrainingWorkers = Math.max(1, Math.min(onlineTrainingWorkers || 1, trainingSampleCount));
   const trainingRunIdBytes = new TextEncoder().encode(trainingRunId).length;
   const trainingCheckpointShaValid = /^[a-f0-9]{64}$/.test(trainingCheckpointSha.trim());
   const goHome = () => setScreen("overview");
@@ -1514,7 +1532,7 @@ function App() {
               <label className="workload-form-field" htmlFor="training-text">
                 <span>Training text (UTF-8 bytes)</span>
                 <textarea id="training-text" className="workload-input" rows={4} value={trainingText} onChange={(event) => setTrainingText(event.target.value.slice(0, 16384))} />
-                <small>{new TextEncoder().encode(trainingText).length} / 16,384 bytes. This is a tiny next-byte prediction reference, not a Transformer.</small>
+                <small>{trainingByteCount} / 16,384 bytes · {trainingSampleCount} valid byte-pair samples. Separate documents with a blank line; pairs never cross document boundaries. This remains a tiny next-byte reference, not a Transformer.</small>
               </label>
               <label className="workload-form-field" htmlFor="training-world-size">
                 <span>Worker shards</span>
@@ -1532,8 +1550,8 @@ function App() {
                 <small>Use the full digest shown in Artifacts and provide the exact original training text above. Restore is only available when this run record is missing.</small>
               </label>
               <div className="workload-action-row">
-                <button className="button button--primary" disabled={workloadBusy || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingRunId.trim() || trainingRunIdBytes > 128 || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers || trainingWorldSize > trainingByteCount - 1} onClick={() => void createTinyLMTrainingStep()}>{workloadBusy ? "Submitting…" : "Queue one step"}</button>
-                <button className="button button--primary" disabled={workloadBusy || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingRunId.trim() || trainingRunIdBytes > 128 || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers || trainingWorldSize > trainingByteCount - 1 || trainingTargetSteps < 1 || trainingTargetSteps > 10000} onClick={() => void startTinyLMTrainingRun()}>{workloadBusy ? "Starting…" : "Start automatic training"}</button>
+                <button className="button button--primary" disabled={workloadBusy || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingRunId.trim() || trainingRunIdBytes > 128 || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers || trainingWorldSize > trainingSampleCount} onClick={() => void createTinyLMTrainingStep()}>{workloadBusy ? "Submitting…" : "Queue one step"}</button>
+                <button className="button button--primary" disabled={workloadBusy || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingRunId.trim() || trainingRunIdBytes > 128 || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers || trainingWorldSize > trainingSampleCount || trainingTargetSteps < 1 || trainingTargetSteps > 10000} onClick={() => void startTinyLMTrainingRun()}>{workloadBusy ? "Starting…" : "Start automatic training"}</button>
                 <button className="button button--secondary" disabled={workloadBusy || !trainingRunId.trim() || trainingRunIdBytes > 128 || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingCheckpointShaValid} onClick={() => void restoreTinyLMTrainingRun()}>{workloadBusy ? "Working…" : "Restore checkpoint"}</button>
               </div>
               <p className="resource-note">Experimental CPU-only byte-level bigram reference. Automatic runs queue one distributed step at a time, verify all gradients, and checkpoint every committed step. Pause takes effect at the next committed boundary. This is not a Transformer, GPU trainer or production LLM.</p>

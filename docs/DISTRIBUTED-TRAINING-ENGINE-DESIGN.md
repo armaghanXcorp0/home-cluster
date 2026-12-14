@@ -109,3 +109,8 @@ The laptops reportedly have 8 GB RAM each. The first training model must be smal
 The experimental Go reference trainer now builds an explicit context/target byte-pair set from every adjacent byte in the submitted UTF-8 training text. Before each global step, it deterministically shuffles the complete sample set using the persisted run seed and committed-step index. It then shards pair boundaries across ranks. This is one full pass over the submitted samples per global step, not random sampling with replacement; retries of an uncommitted step reproduce the same sample order. Local CPU worker threads split their rank's packed pair shard and reduce gradients in deterministic worker order. The controller recomputes the exact pair-shard gradient before aggregation.
 
 The text field can contain multiple paragraphs/documents separated by newlines; newline bytes remain part of the byte-level corpus. This is still a single UTF-8 byte stream and a byte-level bigram model, not a semantic document loader, train/validation split, subword tokenizer, Transformer or production LLM pipeline.
+
+
+## Multi-document sample boundaries
+
+New v2 runs accept blank-line-separated UTF-8 documents. The controller canonicalizes them into an internal corpus with a reserved non-UTF-8 boundary marker. The deterministic epoch builder shuffles only valid within-document adjacent-byte samples and never creates a false cross-document prediction. The dataset digest pins the canonical corpus, and checkpoint restore reconstructs it from the original UI text. Existing v1 checkpoints and runs retain their legacy sequential byte stream.

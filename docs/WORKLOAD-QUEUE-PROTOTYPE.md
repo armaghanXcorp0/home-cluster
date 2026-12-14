@@ -146,3 +146,8 @@ Use at least one controller and one worker on the same private LAN. Record OS ve
 - [ ] An automatic run that hits a worker failure can be explicitly retried from the last committed model without counting the failed step.
 - [ ] A failed rank cancels sibling work, does not advance the global step and allows an explicit retry.
 - [ ] Repeat all applicable tests over Wi-Fi and Ethernet, then on Linux and Windows.
+
+
+### Multiple source documents
+
+Training text may include multiple paragraphs or documents separated by blank lines. The controller canonicalizes this input and stores explicit internal document boundaries. Each deterministic epoch shuffles every valid within-document adjacent-byte sample once; no sample connects the end of one document to the start of the next. Checkpoint restoration rebuilds the canonical dataset from the original entered text. Legacy v1 runs keep their original sequential byte-stream behavior.
