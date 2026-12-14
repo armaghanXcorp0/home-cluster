@@ -61,6 +61,7 @@ type TrainingRun = {
   completed_steps: number;
   model_sha256: string;
   checkpoint_sha256?: string;
+  random_seed: number;
   dataset_sha256: string;
   last_loss?: number;
   last_gradient_norm?: number;
@@ -726,11 +727,14 @@ function App() {
     setWorkloadBusy(true);
     setWorkloadError("");
     try {
-      await invoke("restore_tiny_lm_training_run", {
+      const restored = await invoke<TrainingRun>("restore_tiny_lm_training_run", {
         runId: trainingRunId,
         checkpointSha256: trainingCheckpointSha.trim(),
         text: trainingText,
       });
+      setTrainingRunId(restored.run_id);
+      setMatrixSeed(restored.random_seed);
+      setTrainingWorldSize(restored.world_size);
       await refreshTrainingRuns();
       setTrainingCheckpointSha("");
     } catch (error) {
