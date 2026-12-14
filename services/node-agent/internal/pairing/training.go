@@ -367,6 +367,7 @@ func (a *Authority) queueTinyByteLMTrainingStep(runID string, seed int64, tokens
 		return TrainingRunSummary{}, nil, fmt.Errorf("training step requests %d ranks but only %d distinct online opted-in computers are available", worldSize, a.trainingWorkerCountLocked(a.now().UTC()))
 	}
 	var tasks []workload.Task
+	var err error
 	switch run.RunnerVersion {
 	case trainingcore.LegacyTinyByteLMRunnerVersion:
 		// Preserve the original sequential sample order for existing persisted runs.
