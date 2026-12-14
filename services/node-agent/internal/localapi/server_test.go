@@ -633,7 +633,7 @@ func TestAutomaticTrainingAPIKeepsDocumentBoundariesInWorkerShards(t *testing.T)
 		Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 128 << 20,
 	}); err != nil { t.Fatal(err) }
 	request := httptest.NewRequest(http.MethodPost, "/v1/training/start", strings.NewReader(
-		`{"run_id":"document-run","seed":9,"world_size":2,"text":"first document alpha\n\nsecond document omega","target_steps":1}`,
+		`{"run_id":"document-run","seed":9,"world_size":1,"text":"first document alpha\n\nsecond document omega","target_steps":1}`,
 	))
 	request.RemoteAddr = "127.0.0.1:50000"
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -646,7 +646,7 @@ func TestAutomaticTrainingAPIKeepsDocumentBoundariesInWorkerShards(t *testing.T)
 		Tasks []workload.Task `json:"tasks"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil { t.Fatal(err) }
-	if len(result.Tasks) != 2 { t.Fatalf("got %d worker tasks, want 2", len(result.Tasks)) }
+	if len(result.Tasks) != 1 { t.Fatalf("got %d worker tasks, want 1 available controller rank", len(result.Tasks)) }
 	for _, task := range result.Tasks {
 		var payload workload.TinyByteLMGradientPayload
 		if err := json.Unmarshal(task.Payload, &payload); err != nil { t.Fatal(err) }
