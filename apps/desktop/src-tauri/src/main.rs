@@ -281,6 +281,8 @@ fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<V
         || path == "/v1/training/steps"
         || path == "/v1/training/runs"
         || path == "/v1/training/restore"
+        || path == "/v1/training/start"
+        || path == "/v1/training/control"
         || path == "/v1/tasks"
         || path.strip_prefix("/v1/tasks/").map(|tail| {
             let parts: Vec<&str> = tail.split('/').collect();
@@ -654,6 +656,51 @@ fn restore_tiny_lm_training_run(run_id: String, checkpoint_sha256: String, text:
 }
 
 #[tauri::command]
+fn start_tiny_lm_training_run(run_id: String, seed: i64, world_size: usize, text: String, target_steps: u64) -> Result<Value, String> {
+    if run_id.trim().is_empty() || run_id.len() > 128 {
+        return Err("Training run ID must contain between 1 and 128 UTF-8 bytes.".to_string());
+    }
+    if text.len() < 2 || text.len() > 16384 {
+        return Err("Training text must contain between 2 and 16,384 UTF-8 bytes.".to_string());
+    }
+    if !(1..=10000).contains(&target_steps) {
+        return Err("Automatic training target must be between 1 and 10,000 global steps.".to_string());
+    }
+    if !(1..=64).contains(&world_size) {
+        return Err("Worker shards must be between 1 and 64.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        "/v1/training/start",
+        Some(serde_json::json!({
+            "run_id": run_id,
+            "seed": seed,
+            "world_size": world_size,
+            "text": text,
+            "target_steps": target_steps,
+        })),
+    )
+}
+
+#[tauri::command]
+fn set_tiny_lm_training_run_state(run_id: String, action: String) -> Result<Value, String> {
+    if run_id.trim().is_empty() || run_id.len() > 128 {
+        return Err("Training run ID must contain between 1 and 128 UTF-8 bytes.".to_string());
+    }
+    if action != "pause" && action != "resume" {
+        return Err("Training action must be pause or resume.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        "/v1/training/control",
+        Some(serde_json::json!({
+            "run_id": run_id,
+            "action": action,
+        })),
+    )
+}
+
+#[tauri::command]
 fn create_matrix_workload(size: usize, seed: i64) -> Result<Value, String> {
     if !(8..=128).contains(&size) {
         return Err("Matrix size must be between 8 and 128.".to_string());
@@ -1005,6 +1052,8 @@ fn main() {
             create_tiny_lm_training_step,
             list_tiny_lm_training_runs,
             restore_tiny_lm_training_run,
+            start_tiny_lm_training_run,
+            set_tiny_lm_training_run_state,
             cancel_workload_task,
             pick_artifact_file,
             stage_artifact_file,
