@@ -63,7 +63,7 @@ func TestRestoreTinyByteLMTrainingRunFromVerifiedCheckpoint(t *testing.T) {
 	if restored.Status != trainingRunReady || restored.CompletedSteps != 3 || restored.NextStep != 3 {
 		t.Fatalf("restored run has incorrect committed progress: %+v", restored)
 	}
-	if restored.ModelSHA256 != modelSHA || restored.CheckpointSHA256 != manifest.SHA256 {
+	if restored.ModelSHA256 != modelSHA || restored.CheckpointSHA256 != manifest.SHA256 || restored.RandomSeed != 91 {
 		t.Fatalf("restored model/checkpoint digests do not match: %+v", restored)
 	}
 
