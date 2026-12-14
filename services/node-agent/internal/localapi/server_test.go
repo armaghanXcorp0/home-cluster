@@ -547,3 +547,74 @@ func TestTrainingRuntimeAPIRejectsWrongMethod(t *testing.T) {
 		t.Fatalf("training runtime wrong-method status = %d, want %d", response.Code, http.StatusMethodNotAllowed)
 	}
 }
+
+
+func TestControllerRecoveryBackupExportAndRestoreThroughLocalAPI(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("a", 64)
+	server, err := NewServer(token, "backup-test", inventory.Collect)
+	if err != nil { t.Fatal(err) }
+	cluster, err := server.clusterStore.Create("Recovery API Test")
+	if err != nil { t.Fatal(err) }
+	authority, err := server.PairingAuthority()
+	if err != nil { t.Fatal(err) }
+	policy := workload.Policy{Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 256 << 20}
+	if err := authority.SetControllerComputePolicy(policy); err != nil { t.Fatal(err) }
+
+	request := func(target *Server, method, path string, body []byte, password string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:50000"
+		req.Header.Set("Authorization", "Bearer "+token)
+		if password != "" { req.Header.Set("X-HomeCluster-Backup-Passphrase", password) }
+		recorder := httptest.NewRecorder()
+		target.http.Handler.ServeHTTP(recorder, req)
+		return recorder
+	}
+
+	password := "correct-horse-battery-staple"
+	exportBody := []byte(`{"passphrase":"correct-horse-battery-staple"}`)
+	exported := request(server, http.MethodPost, "/v1/backup/export", exportBody, "")
+	if exported.Code != http.StatusOK || len(exported.Body.Bytes()) == 0 {
+		t.Fatalf("backup export status=%d body=%s", exported.Code, exported.Body.String())
+	}
+
+	freshRoot := t.TempDir()
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("APPDATA", freshRoot)
+	case "darwin":
+		t.Setenv("HOME", freshRoot)
+	default:
+		t.Setenv("XDG_CONFIG_HOME", freshRoot)
+	}
+	freshServer, err := NewServer(token, "backup-restore-test", inventory.Collect)
+	if err != nil { t.Fatal(err) }
+	wrongPassword := request(freshServer, http.MethodPost, "/v1/backup/restore", exported.Body.Bytes(), "incorrect-password-here")
+	if wrongPassword.Code != http.StatusBadRequest {
+		t.Fatalf("wrong-password restore status=%d body=%s", wrongPassword.Code, wrongPassword.Body.String())
+	}
+	if _, err := freshServer.clusterStore.Load(); err == nil {
+		t.Fatal("failed restore left a partially configured cluster")
+	}
+
+	restored := request(freshServer, http.MethodPost, "/v1/backup/restore", exported.Body.Bytes(), password)
+	if restored.Code != http.StatusOK || !strings.Contains(restored.Body.String(), `"restored":true`) {
+		t.Fatalf("restore status=%d body=%s", restored.Code, restored.Body.String())
+	}
+	loadedCluster, err := freshServer.clusterStore.Load()
+	if err != nil { t.Fatal(err) }
+	if loadedCluster.ID != cluster.ID || loadedCluster.ControllerID != cluster.ControllerID {
+		t.Fatalf("restored controller identity changed: %+v vs %+v", loadedCluster, cluster)
+	}
+	restoredAuthority, err := freshServer.PairingAuthority()
+	if err != nil { t.Fatal(err) }
+	restoredPolicy, configured := restoredAuthority.ControllerComputePolicyState()
+	if !configured || !restoredPolicy.Enabled || restoredPolicy.CPUWorkers != 2 {
+		t.Fatalf("restored controller state lost compute policy: %+v configured=%v", restoredPolicy, configured)
+	}
+	overwrite := request(freshServer, http.MethodPost, "/v1/backup/restore", exported.Body.Bytes(), password)
+	if overwrite.Code != http.StatusConflict {
+		t.Fatalf("restore must not overwrite an existing cluster: status=%d body=%s", overwrite.Code, overwrite.Body.String())
+	}
+}

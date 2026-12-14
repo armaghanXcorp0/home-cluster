@@ -97,6 +97,8 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/tasks/", server.handleTask)
 	mux.HandleFunc("/v1/storage/shares", server.handleStorageShares)
 	mux.HandleFunc("/v1/storage/shares/", server.handleStorageShare)
+	mux.HandleFunc("/v1/backup/export", server.handleControllerBackupExport)
+	mux.HandleFunc("/v1/backup/restore", server.handleControllerBackupRestore)
 	mux.HandleFunc("/v1/artifacts", server.handleArtifacts)
 	mux.HandleFunc("/v1/artifacts/", server.handleArtifact)
 	mux.HandleFunc("/v1/cluster", server.handleCluster)
@@ -1056,4 +1058,83 @@ func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+
+func (s *Server) handleControllerBackupExport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request struct {
+		Passphrase string `json:"passphrase"`
+	}
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid controller backup request", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "backup request must contain exactly one JSON object", http.StatusBadRequest)
+		return
+	}
+	cluster, err := s.clusterStore.Load()
+	if err != nil {
+		http.Error(w, "only a configured controller can create a controller backup", http.StatusConflict)
+		return
+	}
+	authority, err := s.PairingAuthority()
+	if err != nil {
+		http.Error(w, "controller authority is unavailable", http.StatusConflict)
+		return
+	}
+	backup, err := authority.ExportControllerBackup(cluster, request.Passphrase)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.homecluster.controller-backup+json")
+	w.Header().Set("Content-Disposition", `attachment; filename="homecluster-controller.hcbak"`)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(backup)))
+	_, _ = w.Write(backup)
+}
+
+func (s *Server) handleControllerBackupRestore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.ContentLength < 0 || r.ContentLength > pairing.MaxRecoveryBackupBytes {
+		http.Error(w, "controller backup requires a Content-Length within the supported size limit", http.StatusLengthRequired)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, pairing.MaxRecoveryBackupBytes)
+	encoded, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "could not read controller backup file", http.StatusBadRequest)
+		return
+	}
+	material, err := pairing.DecodeControllerBackup(encoded, r.Header.Get("X-HomeCluster-Backup-Passphrase"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := s.clusterStore.Restore(material.Cluster, material.AuthorityPrivateKey, material.StateJSON); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	s.pairingMu.Lock()
+	s.pairing = nil
+	s.pairingID = ""
+	s.pairingMu.Unlock()
+	writeJSON(w, map[string]any{
+		"restored": true,
+		"cluster": material.Cluster,
+		"note": "Controller identity and authority state restored. Re-sync content-addressed artifacts from approved cluster members.",
+	})
 }
