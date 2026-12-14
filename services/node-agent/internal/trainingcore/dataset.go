@@ -148,8 +148,8 @@ func ComputeGradientFromPackedBytePairsWithWorkers(runID string, step uint64, ra
 	if workers < 1 || workers > MaxWorldSize {
 		return Gradient{}, errors.New("local CPU worker count is outside the supported range")
 	}
-	if len(pairs) < 2 || len(pairs)%2 != 0 {
-		return Gradient{}, errors.New("packed byte-pair shard is malformed")
+	if len(pairs) < 2 || len(pairs)%2 != 0 || len(pairs) > MaxPackedBytePairBytes {
+		return Gradient{}, errors.New("packed byte-pair shard is malformed or outside the supported range")
 	}
 	if workers == 1 {
 		return ComputeGradientFromPackedBytePairs(runID, step, rank, model, pairs)

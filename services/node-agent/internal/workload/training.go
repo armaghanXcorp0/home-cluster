@@ -57,6 +57,9 @@ func validateTinyByteLMGradientPayload(raw []byte) error {
 		}
 		sampleCount = len(p.Pairs) / 2
 	}
+	if sampleCount == 0 {
+		return errors.New("tiny byte LM gradient shard must contain at least one sample")
+	}
 	return nil
 }
 

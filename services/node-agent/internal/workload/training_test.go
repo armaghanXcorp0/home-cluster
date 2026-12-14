@@ -119,3 +119,31 @@ func TestTinyByteLMPackedPairPayloadRejectsMalformedShards(t *testing.T) {
 		t.Fatal("odd-length packed-pair shard was accepted")
 	}
 }
+
+
+func TestTinyByteLMPackedPairBatchSupportsOneSamplePerRank(t *testing.T) {
+	pairs, err := trainingcore.BuildShuffledBytePairs([]byte("abcde"), 5, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := NewTinyByteLMGradientBatchFromPairs("one-pair-per-rank", 0, trainingcore.NewModel(8), pairs, 4, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range tasks {
+		var payload TinyByteLMGradientPayload
+		if err := json.Unmarshal(task.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if len(payload.Pairs) != 2 {
+			t.Fatalf("rank %d received %d bytes, want one two-byte sample", payload.Rank, len(payload.Pairs))
+		}
+		result, err := Execute(context.Background(), task, Policy{Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 64 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyResult(task, result); err != nil {
+			t.Fatalf("one-sample rank %d failed verification: %v", payload.Rank, err)
+		}
+	}
+}
