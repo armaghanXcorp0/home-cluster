@@ -38,6 +38,7 @@ func TestRestoreTinyByteLMTrainingRunFromVerifiedCheckpoint(t *testing.T) {
 		FormatVersion: trainingcore.CheckpointFormatVersion,
 		RunID: "recoverable-run",
 		CommittedStep: 3,
+		TargetSteps: 5,
 		Model: model,
 		ModelSHA256: modelSHA,
 		DatasetSHA256: hex.EncodeToString(datasetDigest[:]),
@@ -76,8 +77,9 @@ func TestRestoreTinyByteLMTrainingRunFromVerifiedCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restored.Status != trainingRunReady || restored.CompletedSteps != 3 || restored.NextStep != 3 {
-		t.Fatalf("restored run has incorrect committed progress: %+v", restored)
+	if restored.Status != trainingRunPaused || restored.CompletedSteps != 3 || restored.NextStep != 3 ||
+		restored.TargetSteps != 5 || !restored.Paused || restored.AutoRun {
+		t.Fatalf("restored automatic run must remain paused at its committed progress: %+v", restored)
 	}
 	if restored.ModelSHA256 != modelSHA || restored.CheckpointSHA256 != manifest.SHA256 || restored.RandomSeed != 91 {
 		t.Fatalf("restored model/checkpoint digests do not match: %+v", restored)
@@ -96,8 +98,13 @@ func TestRestoreTinyByteLMTrainingRunFromVerifiedCheckpoint(t *testing.T) {
 	}
 	persisted := reloaded.ListTrainingRuns()
 	if len(persisted) != 1 || persisted[0].RunID != "recoverable-run" ||
-		persisted[0].CompletedSteps != 3 || persisted[0].RandomSeed != 91 {
-		t.Fatalf("restored run did not survive controller restart: %+v", persisted)
+		persisted[0].CompletedSteps != 3 || persisted[0].RandomSeed != 91 ||
+		persisted[0].TargetSteps != 5 || !persisted[0].Paused {
+		t.Fatalf("restored run did not survive controller restart with its target safely paused: %+v", persisted)
+	}
+	resumed, err := reloaded.ResumeTinyByteLMTrainingRun("recoverable-run")
+	if err != nil || !resumed.AutoRun || resumed.Paused || resumed.Status != trainingRunReady {
+		t.Fatalf("restored automatic run could not be resumed explicitly: %+v err=%v", resumed, err)
 	}
 }
 
