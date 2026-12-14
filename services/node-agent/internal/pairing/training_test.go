@@ -179,6 +179,12 @@ func TestAutomaticTinyByteLMTrainingPausesResumesAndStopsAtTarget(t *testing.T) 
 		if running.Status != trainingRunRunning || running.NextStep != step-1 {
 			t.Fatalf("scheduler did not queue global step %d: %+v", step, running)
 		}
+		if step == 3 {
+			pausing, err := reloaded.PauseTinyByteLMTrainingRun("auto-run")
+			if err != nil || !pausing.Paused || pausing.Status != trainingRunRunning {
+				t.Fatalf("pause on the final in-flight step was not recorded: %+v err=%v", pausing, err)
+			}
+		}
 		completeControllerTrainingStep(t, reloaded, policy)
 	}
 	finished := reloaded.ListTrainingRuns()[0]
