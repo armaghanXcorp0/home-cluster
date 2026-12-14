@@ -15,8 +15,10 @@ import (
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/artifactstore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/clusterstate"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
 
@@ -355,6 +357,93 @@ func TestLocalArtifactAPIStagesAndVerifiesRawChunks(t *testing.T) {
 	}
 }
 
+
+func TestTrainingRestoreAPIRequiresAuthenticatedLocalRequestAndRestoresRun(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("a", 64)
+	server, err := NewServer(token, "test", inventory.Collect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.clusterStore.Create("Checkpoint restore API test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.PairingAuthority(); err != nil {
+		t.Fatal(err)
+	}
+
+	tokens := []byte("the original dataset is required to restore a model")
+	model := trainingcore.NewModel(17)
+	modelSHA, err := trainingcore.ModelDigest(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	datasetDigest := sha256.Sum256(tokens)
+	tokenizerDigest := sha256.Sum256([]byte("homecluster-utf8-byte-tokenizer-v1"))
+	checkpoint := trainingcore.Checkpoint{
+		FormatVersion: trainingcore.CheckpointFormatVersion,
+		RunID: "api-restored-run",
+		CommittedStep: 2,
+		Model: model,
+		ModelSHA256: modelSHA,
+		DatasetSHA256: hex.EncodeToString(datasetDigest[:]),
+		TokenizerSHA256: hex.EncodeToString(tokenizerDigest[:]),
+		RunnerVersion: trainingcore.TinyByteLMRunnerVersion,
+		WorldSize: 1,
+		RandomSeed: 17,
+		DataCursor: 2 * uint64(len(tokens)-1),
+		Optimizer: trainingcore.OptimizerState{
+			Kind: "sgd",
+			LearningRate: 0.12,
+			MaxGradientNorm: 1.5,
+		},
+	}
+	store, err := artifactstore.NewForCurrentUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := trainingcore.SaveCheckpointArtifact(store, "local", "api-restore-test.hcc", artifactstore.VisibilityCluster, checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handler := server.http.Handler
+	makeRequest := func(body string, authorized bool) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/v1/training/restore", strings.NewReader(body))
+		request.RemoteAddr = "127.0.0.1:43210"
+		if authorized {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	unauthorized := makeRequest(`{"run_id":"api-restored-run","checkpoint_sha256":"`+manifest.SHA256+`","text":"the original dataset is required to restore a model"}`, false)
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized restore status = %d, want %d", unauthorized.Code, http.StatusUnauthorized)
+	}
+
+	restored := makeRequest(`{"run_id":"api-restored-run","checkpoint_sha256":"`+manifest.SHA256+`","text":"the original dataset is required to restore a model"}`, true)
+	if restored.Code != http.StatusOK {
+		t.Fatalf("restore status = %d, body=%s", restored.Code, restored.Body.String())
+	}
+	var summary pairing.TrainingRunSummary
+	if err := json.Unmarshal(restored.Body.Bytes(), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.RunID != "api-restored-run" || summary.CompletedSteps != 2 ||
+		summary.ModelSHA256 != modelSHA || summary.CheckpointSHA256 != manifest.SHA256 ||
+		summary.RandomSeed != 17 {
+		t.Fatalf("unexpected restored run summary: %+v", summary)
+	}
+
+	mismatch := makeRequest(`{"run_id":"other-run","checkpoint_sha256":"`+manifest.SHA256+`","text":"different dataset"}`, true)
+	if mismatch.Code != http.StatusConflict {
+		t.Fatalf("mismatched checkpoint restore status = %d, want %d; body=%s", mismatch.Code, http.StatusConflict, mismatch.Body.String())
+	}
+}
 
 func TestTrainingRuntimeAPIRejectsWrongMethod(t *testing.T) {
 	token := strings.Repeat("f", 64)
