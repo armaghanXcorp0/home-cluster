@@ -57,9 +57,6 @@ func validateTinyByteLMGradientPayload(raw []byte) error {
 		}
 		sampleCount = len(p.Pairs) / 2
 	}
-	if sampleCount < p.WorldSize {
-		return errors.New("tiny byte LM shard contains fewer samples than distributed ranks")
-	}
 	return nil
 }
 
