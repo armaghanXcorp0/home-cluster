@@ -1424,7 +1424,7 @@ function App() {
                     <article className="workload-task-row" key={run.run_id}>
                       <div className="workload-task-main">
                         <strong>{run.run_id}</strong>
-                        <span>{run.status.toUpperCase()} · {run.completed_steps}{run.target_steps > 0 ? ` / ${run.target_steps} target steps` : " committed steps"} · next step {run.next_step} · {run.world_size} worker shards</span>
+                        <span>{run.paused && run.status === "running" ? "PAUSING" : run.status.toUpperCase()} · {run.completed_steps}{run.target_steps > 0 ? ` / ${run.target_steps} target steps` : " committed steps"} · next step {run.next_step} · {run.world_size} worker shards</span>
                         <small>Model {run.model_sha256.slice(0, 16)}… · Updated {new Date(run.updated_at_utc).toLocaleString()}</small>
                         {run.checkpoint_sha256 && <small>Verified checkpoint {run.checkpoint_sha256.slice(0, 20)}…</small>}
                         {typeof run.last_loss === "number" && <small>Last loss {run.last_loss.toFixed(5)} · gradient norm {Number(run.last_gradient_norm || 0).toFixed(5)}</small>}
