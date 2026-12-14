@@ -612,8 +612,8 @@ func (a *Authority) ResumeTinyByteLMTrainingRun(runID string) (TrainingRunSummar
 	if !exists {
 		return TrainingRunSummary{}, errors.New("training run was not found")
 	}
-	if run.TargetSteps == 0 || run.Status == trainingRunFailed || run.Status == trainingRunCompleted {
-		return TrainingRunSummary{}, errors.New("only a paused or active automatic training run can be resumed")
+	if run.TargetSteps == 0 || run.Status == trainingRunCompleted {
+		return TrainingRunSummary{}, errors.New("only an incomplete automatic training run can be resumed")
 	}
 	if run.CompletedSteps >= run.TargetSteps {
 		previous := run
@@ -634,8 +634,10 @@ func (a *Authority) ResumeTinyByteLMTrainingRun(runID string) (TrainingRunSummar
 	previous := run
 	run.AutoRun = true
 	run.Paused = false
-	if run.Status == trainingRunPaused {
+	if run.Status == trainingRunPaused || run.Status == trainingRunFailed {
 		run.Status = trainingRunReady
+		run.CurrentBatchID = ""
+		run.LastError = ""
 	}
 	run.UpdatedAtUTC = a.now().UTC()
 	a.trainingRuns[runID] = run
