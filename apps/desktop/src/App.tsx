@@ -179,6 +179,10 @@ function App() {
   const [computeMemoryMB, setComputeMemoryMB] = useState(256);
   const [computeSaving, setComputeSaving] = useState(false);
   const [computeError, setComputeError] = useState("");
+  const [controllerBackupPassphrase, setControllerBackupPassphrase] = useState("");
+  const [controllerBackupBusy, setControllerBackupBusy] = useState(false);
+  const [controllerBackupError, setControllerBackupError] = useState("");
+  const [controllerBackupMessage, setControllerBackupMessage] = useState("");
   const [workloadTasks, setWorkloadTasks] = useState<WorkloadTask[]>([]);
   const [workloadBatches, setWorkloadBatches] = useState<MatrixBatchSummary[]>([]);
   const [workloadLoading, setWorkloadLoading] = useState(false);
@@ -362,6 +366,43 @@ function App() {
       setArtifactError(typeof error === "string" ? error : "Could not delete this local artifact.");
     } finally {
       setArtifactBusy(false);
+    }
+  };
+
+
+  const exportControllerBackup = async () => {
+    setControllerBackupBusy(true);
+    setControllerBackupError("");
+    setControllerBackupMessage("");
+    try {
+      const path = await invoke<string | null>("export_controller_backup", { passphrase: controllerBackupPassphrase });
+      if (path) setControllerBackupMessage(`Encrypted controller backup saved to ${path}`);
+      setControllerBackupPassphrase("");
+    } catch (error) {
+      setControllerBackupError(typeof error === "string" ? error : "Could not export the controller backup.");
+    } finally {
+      setControllerBackupBusy(false);
+    }
+  };
+
+  const restoreControllerBackup = async () => {
+    if (!window.confirm("Restore the cluster identity and controller state from this backup? This only works on a computer with no existing HomeCluster cluster configured.")) return;
+    setControllerBackupBusy(true);
+    setControllerBackupError("");
+    setControllerBackupMessage("");
+    try {
+      const result = await invoke<{ restored: boolean; cluster?: { name: string; id: string } }>("restore_controller_backup", { passphrase: controllerBackupPassphrase });
+      if (result.restored) {
+        const nextState = await invoke<ClusterState>("get_cluster");
+        setClusterState(nextState);
+        await refreshComputePolicy();
+        setControllerBackupMessage(`Restored controller for ${result.cluster?.name ?? "your cluster"}. Re-sync shared artifacts from another approved computer.`);
+      }
+      setControllerBackupPassphrase("");
+    } catch (error) {
+      setControllerBackupError(typeof error === "string" ? error : "Could not restore the controller backup.");
+    } finally {
+      setControllerBackupBusy(false);
     }
   };
 
@@ -1036,6 +1077,27 @@ function App() {
               <h1>Resources on this computer.</h1>
               <p>These are measurements from this computer only. They are not combined with other computers in your cluster.</p>
             </div>
+
+            <section className="panel controller-backup-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">CONTROLLER RECOVERY</div><h2>Encrypted cluster backup</h2></div>
+                <span className="step-count">{clusterState?.configured ? "Controller configured" : "Fresh computer"}</span>
+              </div>
+              <p>Protect the controller signing key, cluster identity, approved-device records, compute permissions, workload queue and training-run state in one password-encrypted file.</p>
+              <label className="workload-form-field" htmlFor="controller-backup-password">
+                <span>Backup password</span>
+                <input id="controller-backup-password" className="workload-input" type="password" autoComplete="new-password" value={controllerBackupPassphrase} maxLength={1024} onChange={(event) => setControllerBackupPassphrase(event.target.value)} placeholder="At least 12 printable ASCII characters" />
+                <small>Use the same password during restore. Store it separately from the .hcbak file.</small>
+              </label>
+              <div className="workload-action-row">
+                <button className="button button--primary" disabled={controllerBackupBusy || !clusterState?.configured || controllerBackupPassphrase.length < 12} onClick={() => void exportControllerBackup()}>{controllerBackupBusy ? "Working…" : "Export encrypted backup"}</button>
+                <button className="button button--secondary" disabled={controllerBackupBusy || clusterState?.configured || controllerBackupPassphrase.length < 12} onClick={() => void restoreControllerBackup()}>{controllerBackupBusy ? "Working…" : "Restore from backup"}</button>
+              </div>
+              {controllerBackupError && <div className="pairing-error" role="alert">{controllerBackupError}</div>}
+              {controllerBackupMessage && <div className="resource-inline-success" role="status">{controllerBackupMessage}</div>}
+              <small>Restore is permitted only on a clean computer and never overwrites an existing cluster. Dataset, model and checkpoint files remain separate content-addressed artifacts; re-sync them from an approved member after recovery.</small>
+            </section>
+
             <div className="resource-toolbar">
               <div>
                 <strong>{agentHost?.hostname ?? "This computer"}</strong>

@@ -3,6 +3,7 @@ package pairing
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"

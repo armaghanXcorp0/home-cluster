@@ -62,3 +62,12 @@ The policy's memory value is both a bounded task-admission estimate and an OS pr
 3. Qualify a real GPU executor per operating system and exact device. Adapter detection alone must never enable a GPU task. The reported Radeon RX 5500 XT must remain CPU-only until a tested backend is available.
 4. Add full controller authority disaster recovery (pairing identity, membership, workload history and training state) with authenticated backup/restore and fault-injection tests.
 5. Evaluate a fixed, versioned PyTorch/Transformer runner after the CPU reference passes physical multi-device recovery. Add model/tensor parallelism only with encrypted transport and proof that models larger than one node's memory can be sharded safely.
+
+
+## Encrypted controller backup and recovery
+
+The desktop Resources screen can export a password-encrypted `.hcbak` file and restore it on a fresh HomeCluster installation. The backup includes the cluster metadata, Ed25519 controller authority private key and the complete validated authority state: approved/revoked membership records, display names, compute contribution policies, workload history/queue and training-run model/data/progress. The bundle uses PBKDF2-HMAC-SHA256 (310,000 iterations) to derive an AES-256-GCM key, authenticates the ciphertext, and is validated by loading it in a protected temporary directory before export or restore. Passwords are 12–1,024 printable ASCII characters without spaces.
+
+Restore refuses to overwrite existing cluster metadata, signing keys or authority state. It writes protected files with restrictive permissions and rolls back partial writes. Only the authenticated loopback desktop API can invoke these actions. The password is not stored by HomeCluster; users must keep it separately from the backup file.
+
+The controller backup does **not** include large dataset/model/checkpoint artifact bytes. Those remain in the separate content-addressed artifact store and must be re-synced from an approved member after restoring the controller. Keep at least one other copy of important artifacts. This is controller control-plane disaster recovery, not a backup of all user files on every node.

@@ -574,6 +574,107 @@ fn delete_artifact(artifact_id: String) -> Result<Value, String> {
     )
 }
 
+
+
+fn validate_controller_backup_passphrase(passphrase: &str) -> Result<(), String> {
+    if !(12..=1024).contains(&passphrase.len())
+        || !passphrase.bytes().all(|byte| (33..=126).contains(&byte))
+    {
+        return Err("Use a password of 12–1,024 printable ASCII characters without spaces.".to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn export_controller_backup(app: AppHandle, passphrase: String) -> Result<Option<String>, String> {
+    validate_controller_backup_passphrase(&passphrase)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let selected = app.dialog().file()
+            .add_filter("HomeCluster encrypted backup", &["hcbak"])
+            .set_file_name("homecluster-controller.hcbak")
+            .blocking_save_file();
+        let Some(selected) = selected else { return Ok(None); };
+        let path = selected.into_path()
+            .map_err(|_| "The selected backup destination could not be resolved.".to_string())?;
+        let (client, token) = agent_client_with_timeout(Duration::from_secs(180))?;
+        let response = client
+            .post(format!("{AGENT_BASE_URL}/v1/backup/export"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "passphrase": passphrase }))
+            .send()
+            .map_err(|_| "HomeCluster could not create the encrypted controller backup.".to_string())?;
+        let status = response.status();
+        if !status.is_success() {
+            let detail = response.text().unwrap_or_default();
+            return Err(if detail.trim().is_empty() {
+                format!("Controller backup failed ({status}).")
+            } else { detail.trim().to_string() });
+        }
+        if response.content_length().unwrap_or(0) > (128 << 20) {
+            return Err("The controller backup exceeds the 128 MiB limit.".to_string());
+        }
+        let data = response.bytes()
+            .map_err(|_| "The encrypted controller backup could not be read.".to_string())?;
+        if data.is_empty() || data.len() > (128 << 20) {
+            return Err("The controller backup is empty or exceeds the 128 MiB limit.".to_string());
+        }
+        fs::write(&path, &data)
+            .map_err(|_| "The encrypted controller backup could not be saved to the selected location.".to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
+        Ok(Some(path.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|_| "The controller backup worker stopped unexpectedly.".to_string())?
+}
+
+#[tauri::command]
+async fn restore_controller_backup(app: AppHandle, passphrase: String) -> Result<Value, String> {
+    validate_controller_backup_passphrase(&passphrase)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let selected = app.dialog().file()
+            .add_filter("HomeCluster encrypted backup", &["hcbak"])
+            .blocking_pick_file();
+        let Some(selected) = selected else {
+            return Err("No controller backup file was selected.".to_string());
+        };
+        let path = selected.into_path()
+            .map_err(|_| "The selected controller backup path could not be resolved.".to_string())?;
+        let metadata = fs::metadata(&path)
+            .map_err(|_| "The selected controller backup file could not be inspected.".to_string())?;
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > (128 << 20) {
+            return Err("Choose a non-empty controller backup file no larger than 128 MiB.".to_string());
+        }
+        let data = fs::read(&path)
+            .map_err(|_| "The selected controller backup file could not be read.".to_string())?;
+        let (client, token) = agent_client_with_timeout(Duration::from_secs(180))?;
+        let response = client
+            .post(format!("{AGENT_BASE_URL}/v1/backup/restore"))
+            .bearer_auth(token)
+            .header("X-HomeCluster-Backup-Passphrase", passphrase)
+            .header(reqwest::header::CONTENT_TYPE, "application/vnd.homecluster.controller-backup+json")
+            .body(data)
+            .send()
+            .map_err(|_| "HomeCluster could not restore the controller backup.".to_string())?;
+        let status = response.status();
+        if !status.is_success() {
+            let detail = response.text().unwrap_or_default();
+            return Err(if detail.trim().is_empty() {
+                format!("Controller restore failed ({status}).")
+            } else { detail.trim().to_string() });
+        }
+        response.json::<Value>()
+            .map_err(|_| "The local agent returned an invalid controller restore response.".to_string())
+    })
+    .await
+    .map_err(|_| "The controller restore worker stopped unexpectedly.".to_string())?
+}
+
 #[tauri::command]
 fn get_training_runtime() -> Result<Value, String> {
     workload_request(Method::GET, "/v1/training/runtime", None)
@@ -1062,6 +1163,8 @@ fn main() {
             publish_artifact,
             sync_artifact,
             delete_artifact,
+            export_controller_backup,
+            restore_controller_backup,
             get_cluster,
             create_cluster,
             create_pairing_invitation,
