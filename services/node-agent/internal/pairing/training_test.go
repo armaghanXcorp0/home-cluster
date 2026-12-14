@@ -194,6 +194,71 @@ func TestAutomaticTinyByteLMTrainingPausesResumesAndStopsAtTarget(t *testing.T) 
 	}
 }
 
+func TestFailedAutomaticTrainingStepCanBeExplicitlyRetried(t *testing.T) {
+	authority, err := NewAuthority("automatic-training-retry-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority.controllerWorkerAvailable = true
+	policy := workload.Policy{Enabled: true, CPUWorkers: 1, MemoryLimitBytes: 64 << 20}
+	if err := authority.SetControllerComputePolicy(policy); err != nil {
+		t.Fatal(err)
+	}
+	authority.checkpointSaver = func(run TrainingRun) (string, error) {
+		return strings.Repeat("d", 64), nil
+	}
+	tokens := []byte("retry the same uncommitted global step after a failed worker")
+	initial, tasks, err := authority.StartTinyByteLMTrainingRun("retry-auto-run", 41, tokens, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 || initial.CompletedSteps != 0 {
+		t.Fatalf("automatic run was not initialized: %+v tasks=%d", initial, len(tasks))
+	}
+	failedTask, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{
+		CPUWorkers: policy.CPUWorkers, MemoryLimitBytes: policy.MemoryLimitBytes,
+	})
+	if err != nil || failedTask == nil {
+		t.Fatalf("controller could not claim initial step: task=%v err=%v", failedTask, err)
+	}
+	if err := authority.CompleteControllerWorkloadTask(failedTask.ID, workload.Completion{Error: "simulated worker crash"}); err != nil {
+		t.Fatal(err)
+	}
+	failed := authority.ListTrainingRuns()[0]
+	if failed.Status != trainingRunFailed || failed.CompletedSteps != 0 ||
+		failed.ModelSHA256 != initial.ModelSHA256 || failed.AutoRun || failed.Paused {
+		t.Fatalf("failed automatic step changed committed model or kept scheduling: %+v", failed)
+	}
+
+	retried, err := authority.ResumeTinyByteLMTrainingRun("retry-auto-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retried.Status != trainingRunReady || !retried.AutoRun || retried.CompletedSteps != 0 || retried.LastError != "" {
+		t.Fatalf("failed run did not return to a safe retry boundary: %+v", retried)
+	}
+	if err := authority.AdvanceAutoTrainingRuns(); err != nil {
+		t.Fatal(err)
+	}
+	queued := authority.ListTrainingRuns()[0]
+	if queued.Status != trainingRunRunning || queued.NextStep != 0 {
+		t.Fatalf("retry scheduler advanced past the uncommitted step: %+v", queued)
+	}
+	completeControllerTrainingStep(t, authority, policy)
+	firstCommitted := authority.ListTrainingRuns()[0]
+	if firstCommitted.Status != trainingRunReady || firstCommitted.CompletedSteps != 1 {
+		t.Fatalf("retried step did not commit exactly once: %+v", firstCommitted)
+	}
+	if err := authority.AdvanceAutoTrainingRuns(); err != nil {
+		t.Fatal(err)
+	}
+	completeControllerTrainingStep(t, authority, policy)
+	finished := authority.ListTrainingRuns()[0]
+	if finished.Status != trainingRunCompleted || finished.CompletedSteps != 2 {
+		t.Fatalf("retried automatic run did not finish at its target: %+v", finished)
+	}
+}
+
 func completeControllerTrainingStep(t *testing.T, authority *Authority, policy workload.Policy) {
 	t.Helper()
 	task, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{
