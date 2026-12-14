@@ -132,8 +132,28 @@ func (a *Authority) loadState() error {
 		if run.WorldSize < 1 || run.WorldSize > trainingcore.MaxWorldSize || run.WorldSize > len(run.Tokens)-1 {
 			return fmt.Errorf("training run %q has an invalid worker count", id)
 		}
-		if run.Status != trainingRunReady && run.Status != trainingRunRunning && run.Status != trainingRunFailed {
+		if run.Status != trainingRunReady && run.Status != trainingRunRunning &&
+			run.Status != trainingRunFailed && run.Status != trainingRunPaused &&
+			run.Status != trainingRunCompleted {
 			return fmt.Errorf("training run %q has an invalid status", id)
+		}
+		if run.TargetSteps > maxAutoTrainingSteps ||
+			(run.TargetSteps == 0 && (run.AutoRun || run.Paused)) ||
+			(run.AutoRun && run.Paused) {
+			return fmt.Errorf("training run %q has invalid automatic-training settings", id)
+		}
+		if run.Paused && run.Status != trainingRunPaused && run.Status != trainingRunRunning {
+			return fmt.Errorf("training run %q has an inconsistent paused state", id)
+		}
+		if run.Status == trainingRunPaused && (!run.Paused || run.AutoRun) {
+			return fmt.Errorf("training run %q has an inconsistent paused status", id)
+		}
+		if run.Status == trainingRunCompleted &&
+			(run.TargetSteps == 0 || run.CompletedSteps < run.TargetSteps || run.AutoRun || run.Paused) {
+			return fmt.Errorf("training run %q has an inconsistent completed status", id)
+		}
+		if run.TargetSteps > 0 && run.CompletedSteps > run.TargetSteps {
+			return fmt.Errorf("training run %q exceeded its configured step target", id)
 		}
 		if err := run.Model.Validate(); err != nil {
 			return fmt.Errorf("training run %q has an invalid model: %w", id, err)
