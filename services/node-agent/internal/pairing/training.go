@@ -20,7 +20,7 @@ const (
 	trainingRunFailed = "failed"
 	trainingRunPaused = "paused"
 	trainingRunCompleted = "completed"
-	maxAutoTrainingSteps = 10000
+	maxAutoTrainingSteps = trainingcore.MaxAutomaticTrainingSteps
 	maxPersistedTrainingRuns = 16
 	defaultTrainingLearningRate = 0.12
 	defaultTrainingGradientNorm = 1.5
@@ -87,6 +87,7 @@ func saveTrainingRunCheckpoint(run TrainingRun) (string, error) {
 		FormatVersion: trainingcore.CheckpointFormatVersion,
 		RunID: run.RunID,
 		CommittedStep: run.CompletedSteps,
+		TargetSteps: run.TargetSteps,
 		Model: run.Model,
 		ModelSHA256: run.ModelSHA256,
 		DatasetSHA256: run.DatasetSHA256,
@@ -195,17 +196,29 @@ func (a *Authority) RestoreTinyByteLMTrainingRunFromCheckpoint(runID, checkpoint
 	}
 
 	now := a.now().UTC()
+	restoredStatus := trainingRunReady
+	restoredPaused := false
+	if checkpoint.TargetSteps > 0 {
+		if checkpoint.CommittedStep >= checkpoint.TargetSteps {
+			restoredStatus = trainingRunCompleted
+		} else {
+			restoredStatus = trainingRunPaused
+			restoredPaused = true
+		}
+	}
 	run := TrainingRun{
 		RunID: runID,
 		Model: checkpoint.Model,
 		Tokens: append([]byte(nil), tokens...),
 		WorldSize: checkpoint.WorldSize,
+		TargetSteps: checkpoint.TargetSteps,
+		Paused: restoredPaused,
 		RandomSeed: checkpoint.RandomSeed,
 		DatasetSHA256: checkpoint.DatasetSHA256,
 		TokenizerSHA256: checkpoint.TokenizerSHA256,
 		NextStep: checkpoint.CommittedStep,
 		CompletedSteps: checkpoint.CommittedStep,
-		Status: trainingRunReady,
+		Status: restoredStatus,
 		ModelSHA256: checkpoint.ModelSHA256,
 		CheckpointSHA256: checkpointSHA,
 		CreatedAtUTC: now,
