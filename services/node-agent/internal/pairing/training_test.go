@@ -101,6 +101,110 @@ func TestRestoreTinyByteLMTrainingRunFromVerifiedCheckpoint(t *testing.T) {
 	}
 }
 
+func TestAutomaticTinyByteLMTrainingPausesResumesAndStopsAtTarget(t *testing.T) {
+	authority, err := NewAuthority("automatic-training-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority.controllerWorkerAvailable = true
+	policy := workload.Policy{Enabled: true, CPUWorkers: 1, MemoryLimitBytes: 64 << 20}
+	if err := authority.SetControllerComputePolicy(policy); err != nil {
+		t.Fatal(err)
+	}
+	privateKeyPath := filepath.Join(t.TempDir(), "authority.key")
+	if err := os.WriteFile(privateKeyPath, authority.private, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := authority.SetStatePath(privateKeyPath + ".state.json"); err != nil {
+		t.Fatal(err)
+	}
+	authority.checkpointSaver = func(run TrainingRun) (string, error) {
+		return strings.Repeat("c", 64), nil
+	}
+
+	tokens := []byte("automatic training must pause resume and stop at its configured step target")
+	started, tasks, err := authority.StartTinyByteLMTrainingRun("auto-run", 23, tokens, 1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started.Status != trainingRunRunning || !started.AutoRun || started.TargetSteps != 3 || len(tasks) != 1 {
+		t.Fatalf("automatic training did not start with its target persisted: %+v tasks=%d", started, len(tasks))
+	}
+
+	paused, err := authority.PauseTinyByteLMTrainingRun("auto-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.Status != trainingRunRunning || paused.AutoRun || !paused.Paused {
+		t.Fatalf("pause should let the in-flight global step finish: %+v", paused)
+	}
+	completeControllerTrainingStep(t, authority, policy)
+	paused = authority.ListTrainingRuns()[0]
+	if paused.Status != trainingRunPaused || paused.CompletedSteps != 1 || !paused.Paused {
+		t.Fatalf("automatic run did not pause at the next committed boundary: %+v", paused)
+	}
+
+	reloaded, err := LoadAuthority("automatic-training-test", privateKeyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded.SetControllerWorkerAvailability(true)
+	reloaded.checkpointSaver = authority.checkpointSaver
+	persisted := reloaded.ListTrainingRuns()[0]
+	if persisted.Status != trainingRunPaused || persisted.CompletedSteps != 1 ||
+		persisted.TargetSteps != 3 || !persisted.Paused || persisted.AutoRun {
+		t.Fatalf("paused automatic run was not durable across controller restart: %+v", persisted)
+	}
+
+	resumed, err := reloaded.ResumeTinyByteLMTrainingRun("auto-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Status != trainingRunReady || !resumed.AutoRun || resumed.Paused {
+		t.Fatalf("resume did not re-enable automatic scheduling: %+v", resumed)
+	}
+
+	for step := uint64(2); step <= 3; step++ {
+		if err := reloaded.AdvanceAutoTrainingRuns(); err != nil {
+			t.Fatal(err)
+		}
+		running := reloaded.ListTrainingRuns()[0]
+		if running.Status != trainingRunRunning || running.NextStep != step-1 {
+			t.Fatalf("scheduler did not queue global step %d: %+v", step, running)
+		}
+		completeControllerTrainingStep(t, reloaded, policy)
+	}
+	finished := reloaded.ListTrainingRuns()[0]
+	if finished.Status != trainingRunCompleted || finished.CompletedSteps != 3 ||
+		finished.NextStep != 3 || finished.AutoRun || finished.Paused {
+		t.Fatalf("automatic training did not stop at its configured target: %+v", finished)
+	}
+	if err := reloaded.AdvanceAutoTrainingRuns(); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(reloaded.ListWorkloadTasks()); got != 3 {
+		t.Fatalf("scheduler queued extra work after reaching the target: got %d tasks, want 3", got)
+	}
+}
+
+func completeControllerTrainingStep(t *testing.T, authority *Authority, policy workload.Policy) {
+	t.Helper()
+	task, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{
+		CPUWorkers: policy.CPUWorkers,
+		MemoryLimitBytes: policy.MemoryLimitBytes,
+	})
+	if err != nil || task == nil {
+		t.Fatalf("controller could not claim the next training step: task=%v err=%v", task, err)
+	}
+	result, err := workload.Execute(context.Background(), *task, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := authority.CompleteControllerWorkloadTask(task.ID, workload.Completion{Result: result}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTinyByteLMRunPersistsAndCommitsOneGlobalStep(t *testing.T) {
 	authority, err := NewAuthority("training-coordinator-test")
 	authority.controllerWorkerAvailable = true
