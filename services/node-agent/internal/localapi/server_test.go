@@ -445,6 +445,92 @@ func TestTrainingRestoreAPIRequiresAuthenticatedLocalRequestAndRestoresRun(t *te
 	}
 }
 
+func TestAutomaticTrainingAPIStartsAndControlsPersistentRun(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("b", 64)
+	server, err := NewServer(token, "test", inventory.Collect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.clusterStore.Create("Automatic training API test"); err != nil {
+		t.Fatal(err)
+	}
+	authority, err := server.PairingAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority.SetControllerWorkerAvailability(true)
+	if err := authority.SetControllerComputePolicy(workload.Policy{
+		Enabled: true, CPUWorkers: 1, MemoryLimitBytes: 64 << 20,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := server.http.Handler
+	request := func(method, path, body string, authorized bool) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:43210"
+		if authorized {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+
+	body := `{"run_id":"auto-api-run","seed":31,"world_size":1,"text":"automatic API training sample","target_steps":4}`
+	unauthorized := request(http.MethodPost, "/v1/training/start", body, false)
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized training start status = %d, want %d", unauthorized.Code, http.StatusUnauthorized)
+	}
+	started := request(http.MethodPost, "/v1/training/start", body, true)
+	if started.Code != http.StatusAccepted {
+		t.Fatalf("training start status = %d, body=%s", started.Code, started.Body.String())
+	}
+	var startResult struct {
+		Run pairing.TrainingRunSummary `json:"run"`
+		ShardCount int `json:"shard_count"`
+	}
+	if err := json.Unmarshal(started.Body.Bytes(), &startResult); err != nil {
+		t.Fatal(err)
+	}
+	if startResult.Run.RunID != "auto-api-run" || !startResult.Run.AutoRun ||
+		startResult.Run.TargetSteps != 4 || startResult.ShardCount != 1 {
+		t.Fatalf("unexpected automatic training start result: %+v", startResult)
+	}
+
+	paused := request(http.MethodPost, "/v1/training/control", `{"run_id":"auto-api-run","action":"pause"}`, true)
+	if paused.Code != http.StatusOK {
+		t.Fatalf("pause status = %d, body=%s", paused.Code, paused.Body.String())
+	}
+	var pausedRun pairing.TrainingRunSummary
+	if err := json.Unmarshal(paused.Body.Bytes(), &pausedRun); err != nil {
+		t.Fatal(err)
+	}
+	if !pausedRun.Paused || pausedRun.AutoRun || pausedRun.Status != "running" {
+		t.Fatalf("pause did not stop after the active step: %+v", pausedRun)
+	}
+
+	resumed := request(http.MethodPost, "/v1/training/control", `{"run_id":"auto-api-run","action":"resume"}`, true)
+	if resumed.Code != http.StatusOK {
+		t.Fatalf("resume status = %d, body=%s", resumed.Code, resumed.Body.String())
+	}
+	var resumedRun pairing.TrainingRunSummary
+	if err := json.Unmarshal(resumed.Body.Bytes(), &resumedRun); err != nil {
+		t.Fatal(err)
+	}
+	if resumedRun.Paused || !resumedRun.AutoRun || resumedRun.TargetSteps != 4 {
+		t.Fatalf("resume did not restore automatic scheduling: %+v", resumedRun)
+	}
+
+	invalidTarget := request(http.MethodPost, "/v1/training/start",
+		`{"run_id":"too-many-steps","seed":1,"world_size":1,"text":"sample text","target_steps":10001}`, true)
+	if invalidTarget.Code != http.StatusBadRequest {
+		t.Fatalf("out-of-range target status = %d, want %d", invalidTarget.Code, http.StatusBadRequest)
+	}
+}
+
 func TestTrainingRuntimeAPIRejectsWrongMethod(t *testing.T) {
 	token := strings.Repeat("f", 64)
 	server, err := NewServer(token, "test", inventory.Collect)
