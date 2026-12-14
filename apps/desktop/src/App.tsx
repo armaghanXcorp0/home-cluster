@@ -57,6 +57,9 @@ type TrainingRun = {
   run_id: string;
   status: string;
   world_size: number;
+  target_steps: number;
+  auto_run: boolean;
+  paused: boolean;
   next_step: number;
   completed_steps: number;
   model_sha256: string;
@@ -185,6 +188,7 @@ function App() {
   const [matrixSeed, setMatrixSeed] = useState(42);
   const [trainingText, setTrainingText] = useState("hello homecluster. this is a tiny byte-level language model training test.");
   const [trainingWorldSize, setTrainingWorldSize] = useState(1);
+  const [trainingTargetSteps, setTrainingTargetSteps] = useState(20);
   const [trainingRunId, setTrainingRunId] = useState("homecluster-demo-run");
   const [trainingCheckpointSha, setTrainingCheckpointSha] = useState("");
   const [trainingRuns, setTrainingRuns] = useState<TrainingRun[]>([]);
@@ -718,6 +722,38 @@ function App() {
       await Promise.all([refreshWorkloads(), refreshTrainingRuns()]);
     } catch (error) {
       setWorkloadError(typeof error === "string" ? error : "Could not submit the tiny language-model training step.");
+    } finally {
+      setWorkloadBusy(false);
+    }
+  };
+
+  const startTinyLMTrainingRun = async () => {
+    setWorkloadBusy(true);
+    setWorkloadError("");
+    try {
+      await invoke("start_tiny_lm_training_run", {
+        runId: trainingRunId,
+        seed: matrixSeed,
+        worldSize: trainingWorldSize,
+        text: trainingText,
+        targetSteps: trainingTargetSteps,
+      });
+      await Promise.all([refreshWorkloads(), refreshTrainingRuns()]);
+    } catch (error) {
+      setWorkloadError(typeof error === "string" ? error : "Could not start automatic training.");
+    } finally {
+      setWorkloadBusy(false);
+    }
+  };
+
+  const controlTinyLMTrainingRun = async (runId: string, action: "pause" | "resume") => {
+    setWorkloadBusy(true);
+    setWorkloadError("");
+    try {
+      await invoke("set_tiny_lm_training_run_state", { runId, action });
+      await refreshTrainingRuns();
+    } catch (error) {
+      setWorkloadError(typeof error === "string" ? error : "Could not update the training run.");
     } finally {
       setWorkloadBusy(false);
     }
@@ -1388,11 +1424,16 @@ function App() {
                     <article className="workload-task-row" key={run.run_id}>
                       <div className="workload-task-main">
                         <strong>{run.run_id}</strong>
-                        <span>{run.status.toUpperCase()} · {run.completed_steps} committed steps · next step {run.next_step} · {run.world_size} worker shards</span>
+                        <span>{run.status.toUpperCase()} · {run.completed_steps}{run.target_steps > 0 ? ` / ${run.target_steps} target steps` : " committed steps"} · next step {run.next_step} · {run.world_size} worker shards</span>
                         <small>Model {run.model_sha256.slice(0, 16)}… · Updated {new Date(run.updated_at_utc).toLocaleString()}</small>
                         {run.checkpoint_sha256 && <small>Verified checkpoint {run.checkpoint_sha256.slice(0, 20)}…</small>}
                         {typeof run.last_loss === "number" && <small>Last loss {run.last_loss.toFixed(5)} · gradient norm {Number(run.last_gradient_norm || 0).toFixed(5)}</small>}
                         {run.last_error && <small className="resource-inline-error">{run.last_error}</small>}
+                        {run.target_steps > 0 && run.status !== "completed" && run.status !== "failed" && (
+                          <div className="workload-action-row">
+                            <button className="button button--secondary device-action-button" disabled={workloadBusy} onClick={() => void controlTinyLMTrainingRun(run.run_id, run.paused ? "resume" : "pause")}>{run.paused ? "Resume training" : "Pause after current step"}</button>
+                          </div>
+                        )}
                       </div>
                     </article>
                   ))}
@@ -1418,16 +1459,22 @@ function App() {
                 <input id="training-world-size" className="workload-input" type="number" min={1} value={trainingWorldSize} max={maxTrainingWorkers} onChange={(event) => setTrainingWorldSize(Math.max(1, Math.min(maxTrainingWorkers, Number(event.target.value) || 1)))} />
                 <small>One gradient rank per online opted-in computer. Each computer keeps its own full model replica; RAM is not pooled.</small>
               </label>
+              <label className="workload-form-field" htmlFor="training-target-steps">
+                <span>Automatic training target (global steps)</span>
+                <input id="training-target-steps" className="workload-input" type="number" min={1} max={10000} value={trainingTargetSteps} onChange={(event) => setTrainingTargetSteps(Math.min(10000, Math.max(1, Number(event.target.value) || 1)))} />
+                <small>HomeCluster queues the next step only after the previous distributed step is verified and checkpointed. Maximum 10,000 steps per run.</small>
+              </label>
               <label className="workload-form-field" htmlFor="training-checkpoint-sha">
                 <span>Restore checkpoint SHA-256</span>
                 <input id="training-checkpoint-sha" className="workload-input" value={trainingCheckpointSha} maxLength={64} spellCheck={false} autoCapitalize="off" onChange={(event) => setTrainingCheckpointSha(event.target.value.trim().toLowerCase())} placeholder="Paste the full 64-character checkpoint digest" />
                 <small>Use the full digest shown in Artifacts and provide the exact original training text above. Restore is only available when this run record is missing.</small>
               </label>
               <div className="workload-action-row">
-                <button className="button button--primary" disabled={workloadBusy || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingRunId.trim() || trainingRunIdBytes > 128 || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers || trainingWorldSize > trainingByteCount - 1} onClick={() => void createTinyLMTrainingStep()}>{workloadBusy ? "Submitting…" : "Queue training step"}</button>
+                <button className="button button--primary" disabled={workloadBusy || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingRunId.trim() || trainingRunIdBytes > 128 || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers || trainingWorldSize > trainingByteCount - 1} onClick={() => void createTinyLMTrainingStep()}>{workloadBusy ? "Submitting…" : "Queue one step"}</button>
+                <button className="button button--primary" disabled={workloadBusy || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingRunId.trim() || trainingRunIdBytes > 128 || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers || trainingWorldSize > trainingByteCount - 1 || trainingTargetSteps < 1 || trainingTargetSteps > 10000} onClick={() => void startTinyLMTrainingRun()}>{workloadBusy ? "Starting…" : "Start automatic training"}</button>
                 <button className="button button--secondary" disabled={workloadBusy || !trainingRunId.trim() || trainingRunIdBytes > 128 || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingCheckpointShaValid} onClick={() => void restoreTinyLMTrainingRun()}>{workloadBusy ? "Working…" : "Restore checkpoint"}</button>
               </div>
-              <p className="resource-note">Experimental CPU-only byte-level bigram reference. Every rank is assigned to a different online opted-in computer, and the controller verifies gradients before applying one global SGD update. The UI queues one step per click; this is not a Transformer, GPU trainer or production LLM.</p>
+              <p className="resource-note">Experimental CPU-only byte-level bigram reference. Automatic runs queue one distributed step at a time, verify all gradients, and checkpoint every committed step. Pause takes effect at the next committed boundary. This is not a Transformer, GPU trainer or production LLM.</p>
             </section>
             <section className="panel workload-create-panel">
               <div className="panel-heading">
