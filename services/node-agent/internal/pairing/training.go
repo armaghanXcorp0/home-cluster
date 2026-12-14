@@ -358,7 +358,11 @@ func (a *Authority) queueTinyByteLMTrainingStep(runID string, seed int64, tokens
 	if worldSize > a.trainingWorkerCountLocked(a.now().UTC()) {
 		return TrainingRunSummary{}, nil, fmt.Errorf("training step requests %d ranks but only %d distinct online opted-in computers are available", worldSize, a.trainingWorkerCountLocked(a.now().UTC()))
 	}
-	tasks, err := workload.NewTinyByteLMGradientBatch(runID, run.NextStep, run.Model, run.Tokens, run.WorldSize, a.now())
+	shuffledPairs, err := trainingcore.BuildShuffledBytePairs(run.Tokens, run.RandomSeed, run.NextStep)
+	if err != nil {
+		return TrainingRunSummary{}, nil, fmt.Errorf("prepare shuffled training epoch: %w", err)
+	}
+	tasks, err := workload.NewTinyByteLMGradientBatchFromPairs(runID, run.NextStep, run.Model, shuffledPairs, run.WorldSize, a.now())
 	if err != nil {
 		return TrainingRunSummary{}, nil, err
 	}

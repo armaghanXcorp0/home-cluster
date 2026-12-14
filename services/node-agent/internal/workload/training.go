@@ -22,7 +22,8 @@ type TinyByteLMGradientPayload struct {
 	Rank int `json:"rank"`
 	WorldSize int `json:"world_size"`
 	Model trainingcore.Model `json:"model"`
-	Tokens []byte `json:"tokens"`
+	Tokens []byte `json:"tokens,omitempty"`
+	Pairs []byte `json:"pairs,omitempty"`
 }
 
 type TinyByteLMGradientResult struct {
@@ -39,8 +40,26 @@ func validateTinyByteLMGradientPayload(raw []byte) error {
 		return errors.New("tiny byte LM run or worker rank is invalid")
 	}
 	if err := p.Model.Validate(); err != nil { return fmt.Errorf("tiny byte LM model: %w", err) }
-	if len(p.Tokens) < 2 || len(p.Tokens) > trainingcore.MaxDatasetBytes { return errors.New("tiny byte LM data shard is outside the supported size") }
-	if uint64(len(p.Tokens)-1) > uint64(trainingcore.MaxDatasetBytes-1) { return errors.New("tiny byte LM sample count is too large") }
+	hasTokens := len(p.Tokens) > 0
+	hasPairs := len(p.Pairs) > 0
+	if hasTokens == hasPairs {
+		return errors.New("tiny byte LM payload must contain exactly one token stream or packed-pair shard")
+	}
+	sampleCount := 0
+	if hasTokens {
+		if len(p.Tokens) < 2 || len(p.Tokens) > trainingcore.MaxDatasetBytes {
+			return errors.New("tiny byte LM data shard is outside the supported size")
+		}
+		sampleCount = len(p.Tokens) - 1
+	} else {
+		if len(p.Pairs) < 2 || len(p.Pairs)%2 != 0 || len(p.Pairs) > trainingcore.MaxPackedBytePairBytes {
+			return errors.New("tiny byte LM packed-pair shard is malformed or outside the supported size")
+		}
+		sampleCount = len(p.Pairs) / 2
+	}
+	if sampleCount < p.WorldSize {
+		return errors.New("tiny byte LM shard contains fewer samples than distributed ranks")
+	}
 	return nil
 }
 
@@ -55,7 +74,12 @@ func executeTinyByteLMGradient(ctx context.Context, raw []byte, workers int) (js
 	if err := ctx.Err(); err != nil { return nil, err }
 	var p TinyByteLMGradientPayload
 	if err := json.Unmarshal(raw, &p); err != nil { return nil, errors.New("tiny byte LM gradient payload is invalid") }
-	gradient, err := trainingcore.ComputeGradientWithWorkers(p.RunID, p.Step, p.Rank, p.Model, p.Tokens, workers)
+	var gradient trainingcore.Gradient
+	if len(p.Pairs) > 0 {
+		gradient, err = trainingcore.ComputeGradientFromPackedBytePairsWithWorkers(p.RunID, p.Step, p.Rank, p.Model, p.Pairs, workers)
+	} else {
+		gradient, err = trainingcore.ComputeGradientWithWorkers(p.RunID, p.Step, p.Rank, p.Model, p.Tokens, workers)
+	}
 	if err != nil { return nil, err }
 	if err := ctx.Err(); err != nil { return nil, err }
 	return json.Marshal(TinyByteLMGradientResult{Gradient: gradient})
@@ -69,7 +93,12 @@ func verifyTinyByteLMGradient(payload, result []byte) error {
 	d := json.NewDecoder(bytes.NewReader(result)); d.DisallowUnknownFields()
 	if err := d.Decode(&got); err != nil { return errors.New("tiny byte LM gradient result is invalid") }
 	if err := d.Decode(&struct{}{}); err != io.EOF { return errors.New("tiny byte LM gradient result must contain one JSON object") }
-	want, err := trainingcore.ComputeGradient(p.RunID, p.Step, p.Rank, p.Model, p.Tokens)
+	var want trainingcore.Gradient
+	if len(p.Pairs) > 0 {
+		want, err = trainingcore.ComputeGradientFromPackedBytePairs(p.RunID, p.Step, p.Rank, p.Model, p.Pairs)
+	} else {
+		want, err = trainingcore.ComputeGradient(p.RunID, p.Step, p.Rank, p.Model, p.Tokens)
+	}
 	if err != nil { return err }
 	if !gradientsEquivalent(got.Gradient,want) { return errors.New("worker gradient failed deterministic controller verification") }
 	return nil
@@ -113,4 +142,48 @@ func NewTinyByteLMGradientBatch(runID string, step uint64, model trainingcore.Mo
 		tasks = append(tasks, task)
 	}
 	return tasks,nil
+}
+
+
+// NewTinyByteLMGradientBatchFromPairs creates one immutable distributed batch
+// from a deterministic shuffled epoch. Each rank receives disjoint context/
+// target pairs; no pair can be split across ranks or silently omitted.
+func NewTinyByteLMGradientBatchFromPairs(runID string, step uint64, model trainingcore.Model, pairs []byte, worldSize int, now time.Time) ([]Task, error) {
+	if runID == "" || len(runID) > 128 {
+		return nil, errors.New("training run ID is invalid")
+	}
+	if err := model.Validate(); err != nil {
+		return nil, err
+	}
+	if len(pairs) < 2 || len(pairs)%2 != 0 || len(pairs) > trainingcore.MaxPackedBytePairBytes {
+		return nil, errors.New("training pair dataset is malformed or outside the supported size")
+	}
+	if worldSize < 1 || worldSize > trainingcore.MaxWorldSize || worldSize > len(pairs)/2 {
+		return nil, errors.New("training world size must not exceed available pair samples")
+	}
+	batchID, err := newRandomID()
+	if err != nil {
+		return nil, err
+	}
+	tasks := make([]Task, 0, worldSize)
+	for rank := 0; rank < worldSize; rank++ {
+		shard, err := trainingcore.ShardPackedBytePairs(pairs, worldSize, rank)
+		if err != nil {
+			return nil, err
+		}
+		payload, err := json.Marshal(TinyByteLMGradientPayload{
+			RunID: runID, Step: step, Rank: rank, WorldSize: worldSize,
+			Model: model, Pairs: shard,
+		})
+		if err != nil {
+			return nil, err
+		}
+		task, err := NewTask(KindTinyByteLMGradient, payload, now)
+		if err != nil {
+			return nil, err
+		}
+		task.BatchID = batchID
+		tasks = append(tasks, task)
+	}
+	return tasks, nil
 }
