@@ -65,6 +65,7 @@ type TrainingRunSummary struct {
 	CompletedSteps uint64 `json:"completed_steps"`
 	ModelSHA256 string `json:"model_sha256"`
 	CheckpointSHA256 string `json:"checkpoint_sha256,omitempty"`
+	RunnerVersion string `json:"runner_version,omitempty"`
 	DatasetSHA256 string `json:"dataset_sha256"`
 	LastLoss float64 `json:"last_loss,omitempty"`
 	LastGradientNorm float64 `json:"last_gradient_norm,omitempty"`
@@ -274,7 +275,7 @@ func summarizeTrainingRun(run TrainingRun) TrainingRunSummary {
 		RunID: run.RunID, Status: run.Status, WorldSize: run.WorldSize,
 		TargetSteps: run.TargetSteps, AutoRun: run.AutoRun, Paused: run.Paused, RandomSeed: run.RandomSeed,
 		NextStep: run.NextStep, CompletedSteps: run.CompletedSteps,
-		ModelSHA256: run.ModelSHA256, CheckpointSHA256: run.CheckpointSHA256, DatasetSHA256: run.DatasetSHA256,
+		ModelSHA256: run.ModelSHA256, CheckpointSHA256: run.CheckpointSHA256, RunnerVersion: run.RunnerVersion, DatasetSHA256: run.DatasetSHA256,
 		LastLoss: run.LastLoss, LastGradientNorm: run.LastGradientNorm,
 		CurrentBatchID: run.CurrentBatchID, LastError: run.LastError,
 		CreatedAtUTC: run.CreatedAtUTC, UpdatedAtUTC: run.UpdatedAtUTC,

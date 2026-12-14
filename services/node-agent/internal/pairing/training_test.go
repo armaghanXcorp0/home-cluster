@@ -189,7 +189,8 @@ func TestAutomaticTinyByteLMTrainingPausesResumesAndStopsAtTarget(t *testing.T) 
 		completeControllerTrainingStep(t, reloaded, policy)
 	}
 	finished := reloaded.ListTrainingRuns()[0]
-	if finished.Status != trainingRunCompleted || finished.CompletedSteps != 3 ||
+	if finished.RunnerVersion != trainingcore.TinyByteLMRunnerVersion ||
+		finished.Status != trainingRunCompleted || finished.CompletedSteps != 3 ||
 		finished.NextStep != 3 || finished.AutoRun || finished.Paused {
 		t.Fatalf("automatic training did not stop at its configured target: %+v", finished)
 	}
@@ -442,5 +443,51 @@ func TestTrainingQueueRejectsRanksWithoutReadyControllerWorker(t *testing.T) {
 	}
 	if _,_,err:=authority.QueueTinyByteLMTrainingStep("unavailable-run",1,[]byte("a training sample"),1);err==nil {
 		t.Fatal("training batch was queued without an available opted-in worker")
+	}
+}
+
+
+func TestMissingPersistedRunnerVersionLoadsAsLegacy(t *testing.T) {
+	clusterID := "legacy-runner-version-test"
+	authority, err := NewAuthority(clusterID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := []byte("legacy run should keep the original sequential sampler")
+	model := trainingcore.NewModel(44)
+	modelSHA, err := trainingcore.ModelDigest(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	datasetDigest := sha256.Sum256(tokens)
+	tokenizerDigest := sha256.Sum256([]byte(tinyByteTokenizerFingerprint))
+	now := time.Now().UTC()
+	authority.trainingRuns["legacy-run"] = TrainingRun{
+		RunID: "legacy-run",
+		Model: model,
+		Tokens: tokens,
+		WorldSize: 1,
+		RandomSeed: 44,
+		DatasetSHA256: hex.EncodeToString(datasetDigest[:]),
+		TokenizerSHA256: hex.EncodeToString(tokenizerDigest[:]),
+		Status: trainingRunReady,
+		ModelSHA256: modelSHA,
+		CreatedAtUTC: now,
+		UpdatedAtUTC: now,
+	}
+	privateKeyPath := filepath.Join(t.TempDir(), "authority.key")
+	if err := os.WriteFile(privateKeyPath, authority.private, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := authority.SetStatePath(privateKeyPath + ".state.json"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadAuthority(clusterID, privateKeyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := reloaded.ListTrainingRuns()
+	if len(runs) != 1 || runs[0].RunnerVersion != trainingcore.LegacyTinyByteLMRunnerVersion {
+		t.Fatalf("pre-versioned run was not pinned to the legacy sampler: %+v", runs)
 	}
 }
