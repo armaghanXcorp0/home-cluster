@@ -50,6 +50,7 @@ type TrainingRunSummary struct {
 	RunID string `json:"run_id"`
 	Status string `json:"status"`
 	WorldSize int `json:"world_size"`
+	RandomSeed int64 `json:"random_seed"`
 	NextStep uint64 `json:"next_step"`
 	CompletedSteps uint64 `json:"completed_steps"`
 	ModelSHA256 string `json:"model_sha256"`
@@ -242,7 +243,7 @@ func (a *Authority) RestoreTinyByteLMTrainingRunFromCheckpoint(runID, checkpoint
 
 func summarizeTrainingRun(run TrainingRun) TrainingRunSummary {
 	return TrainingRunSummary{
-		RunID: run.RunID, Status: run.Status, WorldSize: run.WorldSize,
+		RunID: run.RunID, Status: run.Status, WorldSize: run.WorldSize, RandomSeed: run.RandomSeed,
 		NextStep: run.NextStep, CompletedSteps: run.CompletedSteps,
 		ModelSHA256: run.ModelSHA256, CheckpointSHA256: run.CheckpointSHA256, DatasetSHA256: run.DatasetSHA256,
 		LastLoss: run.LastLoss, LastGradientNorm: run.LastGradientNorm,
