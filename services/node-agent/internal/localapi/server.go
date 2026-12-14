@@ -91,6 +91,8 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/training/steps", server.handleTrainingStep)
 	mux.HandleFunc("/v1/training/runs", server.handleTrainingRuns)
 	mux.HandleFunc("/v1/training/restore", server.handleTrainingRestore)
+	mux.HandleFunc("/v1/training/start", server.handleTrainingStart)
+	mux.HandleFunc("/v1/training/control", server.handleTrainingControl)
 	mux.HandleFunc("/v1/tasks", server.handleTasks)
 	mux.HandleFunc("/v1/tasks/", server.handleTask)
 	mux.HandleFunc("/v1/storage/shares", server.handleStorageShares)
@@ -582,6 +584,92 @@ func (s *Server) handleTrainingRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	summary, err := authority.RestoreTinyByteLMTrainingRunFromCheckpoint(request.RunID, request.CheckpointSHA256, []byte(request.Text))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, summary)
+}
+
+func (s *Server) handleTrainingStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	authority, err := s.PairingAuthority()
+	if err != nil {
+		http.Error(w, "create a cluster on this computer before starting training", http.StatusConflict)
+		return
+	}
+	policy, configured := authority.ControllerComputePolicyState()
+	if !configured || !policy.Enabled {
+		http.Error(w, "enable compute sharing on the controller before starting training", http.StatusConflict)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request struct {
+		RunID string `json:"run_id"`
+		Seed int64 `json:"seed"`
+		WorldSize int `json:"world_size"`
+		Text string `json:"text"`
+		TargetSteps uint64 `json:"target_steps"`
+	}
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid automatic training request", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "training request must contain one JSON object", http.StatusBadRequest)
+		return
+	}
+	run, tasks, err := authority.StartTinyByteLMTrainingRun(request.RunID, request.Seed, []byte(request.Text), request.WorldSize, request.TargetSteps)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+	writeJSON(w, map[string]any{"run": run, "batch_id": run.CurrentBatchID, "shard_count": len(tasks), "tasks": tasks})
+}
+
+func (s *Server) handleTrainingControl(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	authority, err := s.PairingAuthority()
+	if err != nil {
+		http.Error(w, "create a cluster on this computer before controlling training", http.StatusConflict)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request struct {
+		RunID string `json:"run_id"`
+		Action string `json:"action"`
+	}
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid training control request", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "training control request must contain one JSON object", http.StatusBadRequest)
+		return
+	}
+	var summary pairing.TrainingRunSummary
+	switch request.Action {
+	case "pause":
+		summary, err = authority.PauseTinyByteLMTrainingRun(request.RunID)
+	case "resume":
+		summary, err = authority.ResumeTinyByteLMTrainingRun(request.RunID)
+	default:
+		http.Error(w, "training action must be pause or resume", http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
