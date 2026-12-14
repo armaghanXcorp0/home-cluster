@@ -185,6 +185,7 @@ function App() {
   const [trainingText, setTrainingText] = useState("hello homecluster. this is a tiny byte-level language model training test.");
   const [trainingWorldSize, setTrainingWorldSize] = useState(1);
   const [trainingRunId, setTrainingRunId] = useState("homecluster-demo-run");
+  const [trainingCheckpointSha, setTrainingCheckpointSha] = useState("");
   const [trainingRuns, setTrainingRuns] = useState<TrainingRun[]>([]);
   const [onlineTrainingWorkers, setOnlineTrainingWorkers] = useState(0);
   const [trainingRunsError, setTrainingRunsError] = useState("");
@@ -721,6 +722,24 @@ function App() {
     }
   };
 
+  const restoreTinyLMTrainingRun = async () => {
+    setWorkloadBusy(true);
+    setWorkloadError("");
+    try {
+      await invoke("restore_tiny_lm_training_run", {
+        runId: trainingRunId,
+        checkpointSha256: trainingCheckpointSha.trim(),
+        text: trainingText,
+      });
+      await refreshTrainingRuns();
+      setTrainingCheckpointSha("");
+    } catch (error) {
+      setWorkloadError(typeof error === "string" ? error : "Could not restore the training run from this checkpoint.");
+    } finally {
+      setWorkloadBusy(false);
+    }
+  };
+
   const cancelWorkload = async (taskId: string) => {
     setWorkloadBusy(true);
     setWorkloadError("");
@@ -755,6 +774,7 @@ function App() {
   const trainingByteCount = new TextEncoder().encode(trainingText).length;
   const maxTrainingWorkers = Math.max(1, Math.min(onlineTrainingWorkers || 1, trainingByteCount - 1));
   const trainingRunIdBytes = new TextEncoder().encode(trainingRunId).length;
+  const trainingCheckpointShaValid = /^[a-f0-9]{64}$/.test(trainingCheckpointSha.trim());
   const goHome = () => setScreen("overview");
   const openResources = () => {
     setResourceError("");
@@ -1394,8 +1414,14 @@ function App() {
                 <input id="training-world-size" className="workload-input" type="number" min={1} value={trainingWorldSize} max={maxTrainingWorkers} onChange={(event) => setTrainingWorldSize(Math.max(1, Math.min(maxTrainingWorkers, Number(event.target.value) || 1)))} />
                 <small>One gradient rank per online opted-in computer. Each computer keeps its own full model replica; RAM is not pooled.</small>
               </label>
+              <label className="workload-form-field" htmlFor="training-checkpoint-sha">
+                <span>Restore checkpoint SHA-256</span>
+                <input id="training-checkpoint-sha" className="workload-input" value={trainingCheckpointSha} maxLength={64} spellCheck={false} autoCapitalize="off" onChange={(event) => setTrainingCheckpointSha(event.target.value.trim().toLowerCase())} placeholder="Paste the full 64-character checkpoint digest" />
+                <small>Use the full digest shown in Artifacts and provide the exact original training text above. Restore is only available when this run record is missing.</small>
+              </label>
               <div className="workload-action-row">
                 <button className="button button--primary" disabled={workloadBusy || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingRunId.trim() || trainingRunIdBytes > 128 || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers || trainingWorldSize > trainingByteCount - 1} onClick={() => void createTinyLMTrainingStep()}>{workloadBusy ? "Submitting…" : "Queue training step"}</button>
+                <button className="button button--secondary" disabled={workloadBusy || !trainingRunId.trim() || trainingRunIdBytes > 128 || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingCheckpointShaValid} onClick={() => void restoreTinyLMTrainingRun()}>{workloadBusy ? "Working…" : "Restore checkpoint"}</button>
               </div>
               <p className="resource-note">Experimental CPU-only byte-level bigram reference. Every rank is assigned to a different online opted-in computer, and the controller verifies gradients before applying one global SGD update. The UI queues one step per click; this is not a Transformer, GPU trainer or production LLM.</p>
             </section>
