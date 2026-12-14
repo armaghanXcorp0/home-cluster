@@ -68,21 +68,24 @@ A queued task can be cancelled immediately. A running task receives a cancellati
 
 The current training branch also adds a first distributed CPU training path on the same authenticated worker queue. This is a deliberately tiny neural bigram model used to prove that separate computers can calculate and verify gradients before one global optimizer update.
 
-### Run one global training step
+### Run automatic multi-step training
 
 1. On the controller, enable **Use the controller computer as a worker** in **Resources**.
 2. On each additional computer, approve pairing and enable **Compute contribution**. The member agent checks that Linux systemd/cgroup v2 or Windows Job Object limits are available before saving the opt-in; unsupported machines cannot contribute. Keep the HomeCluster agent running and make sure those devices show online.
 3. On the controller, open **Workloads** and inspect **Training runtime readiness**. This panel only detects installed local runtimes; it does not install PyTorch or enable GPU training.
 4. In **Model training progress**, check the number of online opted-in devices. Choose a **Worker shards** value no greater than that number. The controller enforces one rank per distinct computer.
-5. Enter a run ID and UTF-8 training text, then select **Queue training step**.
-6. Watch **Model training progress**. A step is committed only after every assigned computer returns a gradient that passes controller-side verification. The controller sample-weights the gradients, applies one global clipped-SGD update and writes a verified checkpoint artifact.
-7. To continue the same run, select **Queue training step** again with the same run ID, seed, worker count and text. The next step uses the previous committed model. Do not change those inputs for an existing run.
+5. Enter a run ID and UTF-8 training text, select the worker shards, and set **Automatic training target** between 1 and 10,000 global steps. Select **Start automatic training**.
+6. The controller queues one global gradient batch at a time. It does not queue the next step until every rank in the current batch has completed, each gradient has passed controller-side verification, one global clipped-SGD update has been committed, and the checkpoint artifact is saved.
+7. Select **Pause after current step** to stop at the next committed boundary. **Resume training** re-enables scheduling from the last committed model. The target, pause state, run progress and workload batch are persisted so the controller can recover the run after restart.
+8. A worker failure stops the automatic run without advancing the failed step. Review the error, restore or retry through the appropriate run flow, and do not change the run ID's seed, dataset or worker count.
+
+For a single manual global step, use **Queue one step** instead. Repeating that action with the same run ID, seed, worker count and text queues the next step using the previously committed model. Do not change those inputs for an existing run.
 
 A missing training-run record can also be reconstructed manually from a verified checkpoint while the controller authority and local artifact store are still available. In **Artifacts**, copy the full SHA-256 of a completed checkpoint. In **Workloads**, enter the original run ID, paste that digest into **Restore checkpoint SHA-256**, provide the exact original training text, and select **Restore checkpoint**. The agent verifies the artifact and checkpoint envelopes, run ID, dataset digest, tokenizer fingerprint, model digest, runner version, data cursor and optimizer configuration before restoring the committed model and next-step counter. It will not overwrite an existing run or accept different training text. After restore, queue the next step as usual.
 
 This is a per-run recovery path, not a replacement for the controller authority key/state backup: it does not recreate pairing membership, certificates, compute policies or the full workload queue after total loss of the authority state. Full-controller recovery and physical restore qualification remain open.
 
-An in-flight run and task batch are stored in the controller authority state. Worker leases recover abandoned assignments. A failed or cancelled rank fails the whole global step without advancing the model; the same run can be submitted again to retry that step. The desktop shows the committed step count, last loss, model digest and latest checkpoint digest.
+An in-flight run and task batch are stored in the controller authority state. Worker leases recover abandoned assignments. A failed or cancelled rank fails the whole global step without advancing the model; the same run can be submitted again to retry that step. The desktop shows the committed step count, configured target, pause/running/completed state, last loss, model digest and latest checkpoint digest.
 
 ### What the model does and does not prove
 
@@ -105,8 +108,8 @@ This is a CPU task-dispatch prototype, not a distributed-memory machine or distr
 - Physical confirmation of CPU quota, memory pressure, cancellation, OOM handling and cleanup is still required on the actual Pop!_OS and Windows devices.
 - GPU models are discovered; NVIDIA utilization, temperature and VRAM-use metrics are displayed when `nvidia-smi` exposes them. AMD telemetry and all GPU workload backends remain unimplemented.
 - GPU workload execution (including AMD Radeon RX 5500 XT support), a fixed PyTorch/Transformer runner, tensor/model parallelism and pooled physical RAM are not implemented.
-- The tiny Go bigram trainer queues one global step per desktop action. It is not an unattended multi-epoch trainer or a production LLM training stack.
-- Checkpoint artifact fallback after authority-state loss/corruption, and physical multi-node checkpoint/restore qualification, remain outstanding.
+- The tiny Go bigram trainer supports a bounded automatic run of up to 10,000 global steps, queues only one distributed step at a time, checkpoints each committed update, and pauses at a committed-step boundary. Each global step reuses the same bounded UTF-8 byte dataset; this remains a small reference trainer, not a production data pipeline, Transformer or LLM training stack.
+- Manual reconstruction of a missing training-run record from a verified checkpoint is implemented when the authority key and artifact store remain available. Full controller disaster recovery after loss of the authority key/state, and physical multi-node checkpoint/restore qualification, remain outstanding.
 - Physical LAN testing across the target Linux and Windows computers is still required. Passing CI alone does not prove router, firewall, sleep/resume or real-device behavior.
 
 ## Acceptance test checklist
@@ -136,6 +139,6 @@ Use at least one controller and one worker on the same private LAN. Record OS ve
 - [ ] A complete training step applies exactly one global optimizer update and changes the model digest.
 - [ ] Each committed step creates a complete verified checkpoint artifact.
 - [ ] Repeating a run ID with identical inputs queues the next step from the committed model; changing the seed, data or worker count is rejected.
-- [ ] A controller restart restores training runs and in-flight gradient tasks.
+- [ ] A controller restart restores training runs, target steps, pause/resume state and in-flight gradient tasks.\n- [ ] An automatic training run queues its next step only after the previous global batch is verified, committed and checkpointed.\n- [ ] Pause during a running global batch lets that step finish, then prevents another batch from being queued.\n- [ ] Resume after pause continues from the latest committed model and stops exactly at the configured target.
 - [ ] A failed rank cancels sibling work, does not advance the global step and allows an explicit retry.
 - [ ] Repeat all applicable tests over Wi-Fi and Ethernet, then on Linux and Windows.
