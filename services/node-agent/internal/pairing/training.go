@@ -514,10 +514,7 @@ func (a *Authority) commitTrainingBatchLocked(batchID string) error {
 		if task.BatchID == batchID { batch = append(batch, task) }
 	}
 	if len(batch) != run.WorldSize {
-		run.Status = trainingRunFailed
-		run.LastError = "training batch does not contain the expected number of worker tasks"
-		run.UpdatedAtUTC = a.now().UTC()
-		a.trainingRuns[runID] = run
+		a.failTrainingBatchLocked(runID, batchID, "training batch does not contain the expected number of worker tasks")
 		return nil
 	}
 	for _, task := range batch {
