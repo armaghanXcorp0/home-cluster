@@ -26,14 +26,14 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/storage"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingruntime"
-		"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workerprocess"
 )
 
 const (
 	ListenAddress = "127.0.0.1:38291"
 	Protocol      = "homecluster.local.v1"
-	trainingRestoreRequestMaxBytes = 20 << 10
+	trainingRestoreRequestMaxBytes = 128 << 10
 )
 
 type Health struct {
