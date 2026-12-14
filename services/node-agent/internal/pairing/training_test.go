@@ -56,6 +56,13 @@ func TestRestoreTinyByteLMTrainingRunFromVerifiedCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	privateKeyPath := filepath.Join(t.TempDir(), "authority.key")
+	if err := os.WriteFile(privateKeyPath, authority.private, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := authority.SetStatePath(privateKeyPath + ".state.json"); err != nil {
+		t.Fatal(err)
+	}
 	restored, err := authority.RestoreTinyByteLMTrainingRunFromCheckpoint("recoverable-run", manifest.SHA256, tokens)
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +79,16 @@ func TestRestoreTinyByteLMTrainingRunFromVerifiedCheckpoint(t *testing.T) {
 	}
 	if _, err := authority.RestoreTinyByteLMTrainingRunFromCheckpoint("recoverable-run", manifest.SHA256, tokens); err == nil {
 		t.Fatal("restore overwrote an existing training run")
+	}
+
+	reloaded, err := LoadAuthority("checkpoint-restore-test", privateKeyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted := reloaded.ListTrainingRuns()
+	if len(persisted) != 1 || persisted[0].RunID != "recoverable-run" ||
+		persisted[0].CompletedSteps != 3 || persisted[0].RandomSeed != 91 {
+		t.Fatalf("restored run did not survive controller restart: %+v", persisted)
 	}
 }
 
