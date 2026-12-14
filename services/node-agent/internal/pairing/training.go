@@ -45,6 +45,7 @@ type TrainingRun struct {
 	CurrentBatchID string `json:"current_batch_id,omitempty"`
 	ModelSHA256 string `json:"model_sha256"`
 	CheckpointSHA256 string `json:"checkpoint_sha256,omitempty"`
+	RunnerVersion string `json:"runner_version,omitempty"`
 	LastLoss float64 `json:"last_loss,omitempty"`
 	LastGradientNorm float64 `json:"last_gradient_norm,omitempty"`
 	LastError string `json:"last_error,omitempty"`
@@ -83,6 +84,10 @@ func saveTrainingRunCheckpoint(run TrainingRun) (string, error) {
 	}
 	runHash := sha256.Sum256([]byte(run.RunID))
 	name := fmt.Sprintf("tiny-byte-lm-%s-step-%d.hcc", hex.EncodeToString(runHash[:8]), run.CompletedSteps)
+	runnerVersion := run.RunnerVersion
+	if runnerVersion == "" {
+		runnerVersion = trainingcore.LegacyTinyByteLMRunnerVersion
+	}
 	checkpoint := trainingcore.Checkpoint{
 		FormatVersion: trainingcore.CheckpointFormatVersion,
 		RunID: run.RunID,
@@ -92,7 +97,7 @@ func saveTrainingRunCheckpoint(run TrainingRun) (string, error) {
 		ModelSHA256: run.ModelSHA256,
 		DatasetSHA256: run.DatasetSHA256,
 		TokenizerSHA256: run.TokenizerSHA256,
-		RunnerVersion: trainingcore.TinyByteLMRunnerVersion,
+		RunnerVersion: runnerVersion,
 		WorldSize: run.WorldSize,
 		RandomSeed: run.RandomSeed,
 		DataCursor: run.CompletedSteps * samplesPerEpoch,
@@ -209,6 +214,7 @@ func (a *Authority) RestoreTinyByteLMTrainingRunFromCheckpoint(runID, checkpoint
 	run := TrainingRun{
 		RunID: runID,
 		Model: checkpoint.Model,
+		RunnerVersion: checkpoint.RunnerVersion,
 		Tokens: append([]byte(nil), tokens...),
 		WorldSize: checkpoint.WorldSize,
 		TargetSteps: checkpoint.TargetSteps,
@@ -348,6 +354,7 @@ func (a *Authority) queueTinyByteLMTrainingStep(runID string, seed int64, tokens
 		now := a.now().UTC()
 		run = TrainingRun{
 			RunID: runID, Model: model, Tokens: append([]byte(nil), tokens...),
+			RunnerVersion: trainingcore.TinyByteLMRunnerVersion,
 			WorldSize: worldSize, TargetSteps: targetSteps, AutoRun: autoRun, RandomSeed: seed,
 			DatasetSHA256: datasetSHA, TokenizerSHA256: tokenizerSHA,
 			Status: trainingRunReady, ModelSHA256: modelSHA,
@@ -358,11 +365,20 @@ func (a *Authority) queueTinyByteLMTrainingStep(runID string, seed int64, tokens
 	if worldSize > a.trainingWorkerCountLocked(a.now().UTC()) {
 		return TrainingRunSummary{}, nil, fmt.Errorf("training step requests %d ranks but only %d distinct online opted-in computers are available", worldSize, a.trainingWorkerCountLocked(a.now().UTC()))
 	}
-	shuffledPairs, err := trainingcore.BuildShuffledBytePairs(run.Tokens, run.RandomSeed, run.NextStep)
-	if err != nil {
-		return TrainingRunSummary{}, nil, fmt.Errorf("prepare shuffled training epoch: %w", err)
+	var tasks []workload.Task
+	switch run.RunnerVersion {
+	case trainingcore.LegacyTinyByteLMRunnerVersion:
+		// Preserve the original sequential sample order for existing persisted runs.
+		tasks, err = workload.NewTinyByteLMGradientBatch(runID, run.NextStep, run.Model, run.Tokens, run.WorldSize, a.now())
+	case trainingcore.TinyByteLMRunnerVersion:
+		var shuffledPairs []byte
+		shuffledPairs, err = trainingcore.BuildShuffledBytePairs(run.Tokens, run.RandomSeed, run.NextStep)
+		if err == nil {
+			tasks, err = workload.NewTinyByteLMGradientBatchFromPairs(runID, run.NextStep, run.Model, shuffledPairs, run.WorldSize, a.now())
+		}
+	default:
+		return TrainingRunSummary{}, nil, errors.New("training run runner version is not supported")
 	}
-	tasks, err := workload.NewTinyByteLMGradientBatchFromPairs(runID, run.NextStep, run.Model, shuffledPairs, run.WorldSize, a.now())
 	if err != nil {
 		return TrainingRunSummary{}, nil, err
 	}

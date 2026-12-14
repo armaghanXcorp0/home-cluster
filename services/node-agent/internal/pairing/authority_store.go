@@ -126,6 +126,14 @@ func (a *Authority) loadState() error {
 		a.controllerComputePolicySet = true
 	}
 	for id, run := range state.TrainingRuns {
+		if run.RunnerVersion == "" {
+			// State written before runner versioning used the original sequential sampler.
+			run.RunnerVersion = trainingcore.LegacyTinyByteLMRunnerVersion
+		}
+		if run.RunnerVersion != trainingcore.TinyByteLMRunnerVersion &&
+			run.RunnerVersion != trainingcore.LegacyTinyByteLMRunnerVersion {
+			return fmt.Errorf("training run %q has an unsupported runner version", id)
+		}
 		if id == "" || run.RunID != id || len(run.Tokens) < 2 || len(run.Tokens) > trainingcore.MaxDatasetBytes {
 			return fmt.Errorf("training run %q has invalid identity or data", id)
 		}

@@ -134,7 +134,8 @@ func TestAutomaticTinyByteLMTrainingPausesResumesAndStopsAtTarget(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if started.Status != trainingRunRunning || !started.AutoRun || started.TargetSteps != 3 || len(tasks) != 1 {
+	if started.Status != trainingRunRunning || !started.AutoRun || started.TargetSteps != 3 ||
+		started.RunnerVersion != trainingcore.TinyByteLMRunnerVersion || len(tasks) != 1 {
 		t.Fatalf("automatic training did not start with its target persisted: %+v tasks=%d", started, len(tasks))
 	}
 
@@ -218,7 +219,8 @@ func TestFailedAutomaticTrainingStepCanBeExplicitlyRetried(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tasks) != 1 || initial.CompletedSteps != 0 {
+	if len(tasks) != 1 || initial.CompletedSteps != 0 ||
+		initial.RunnerVersion != trainingcore.TinyByteLMRunnerVersion {
 		t.Fatalf("automatic run was not initialized: %+v tasks=%d", initial, len(tasks))
 	}
 	failedTask, err := authority.ClaimControllerWorkloadTask(workload.ClaimRequest{

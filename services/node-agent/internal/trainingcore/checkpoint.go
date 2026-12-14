@@ -13,7 +13,8 @@ import (
 
 const (
 	CheckpointFormatVersion = 1
-	TinyByteLMRunnerVersion = "homecluster-tiny-byte-lm-go-v1"
+	TinyByteLMRunnerVersion = "homecluster-tiny-byte-lm-go-v2"
+	LegacyTinyByteLMRunnerVersion = "homecluster-tiny-byte-lm-go-v1"
 	MaxCheckpointBytes      = 4 << 20
 	MaxDataCursor           = 1 << 40
 	MaxAutomaticTrainingSteps = 10000
@@ -129,7 +130,8 @@ func (checkpoint Checkpoint) Validate() error {
 	if !validSHA256(checkpoint.DatasetSHA256) || !validSHA256(checkpoint.TokenizerSHA256) {
 		return errors.New("checkpoint dataset or tokenizer digest is invalid")
 	}
-	if checkpoint.RunnerVersion != TinyByteLMRunnerVersion {
+	if checkpoint.RunnerVersion != TinyByteLMRunnerVersion &&
+		checkpoint.RunnerVersion != LegacyTinyByteLMRunnerVersion {
 		return errors.New("checkpoint runner version is not supported by this build")
 	}
 	if checkpoint.WorldSize < 1 || checkpoint.WorldSize > MaxWorldSize {

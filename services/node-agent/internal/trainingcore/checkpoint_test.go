@@ -129,3 +129,20 @@ func TestCheckpointRejectsUnsupportedRunnerAndOversize(t *testing.T) {
 		t.Fatal("oversized checkpoint was accepted")
 	}
 }
+
+
+func TestLegacyRunnerCheckpointRemainsReadable(t *testing.T) {
+	checkpoint := testCheckpoint(t)
+	checkpoint.RunnerVersion = LegacyTinyByteLMRunnerVersion
+	encoded, err := EncodeCheckpoint(checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeCheckpoint(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.RunnerVersion != LegacyTinyByteLMRunnerVersion {
+		t.Fatalf("legacy checkpoint runner version changed: %q", decoded.RunnerVersion)
+	}
+}
