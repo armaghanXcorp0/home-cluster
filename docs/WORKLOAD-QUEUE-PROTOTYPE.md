@@ -77,7 +77,7 @@ The current training branch also adds a first distributed CPU training path on t
 5. Enter a run ID and UTF-8 training text, select the worker shards, and set **Automatic training target** between 1 and 10,000 global steps. Select **Start automatic training**.
 6. The controller queues one global gradient batch at a time. It does not queue the next step until every rank in the current batch has completed, each gradient has passed controller-side verification, one global clipped-SGD update has been committed, and the checkpoint artifact is saved.
 7. Select **Pause after current step** to stop at the next committed boundary. **Resume training** re-enables scheduling from the last committed model. The target, pause state, run progress and workload batch are persisted so the controller can recover the run after restart.
-8. A worker failure stops the automatic run without advancing the failed step. Review the error, restore or retry through the appropriate run flow, and do not change the run ID's seed, dataset or worker count.
+8. A worker failure stops the automatic run without advancing the failed step. The desktop shows **Retry failed step**; this retries from the last committed model. Do not change the run ID's seed, dataset or worker count.
 
 For a single manual global step, use **Queue one step** instead. Repeating that action with the same run ID, seed, worker count and text queues the next step using the previously committed model. Do not change those inputs for an existing run.
 
@@ -139,6 +139,10 @@ Use at least one controller and one worker on the same private LAN. Record OS ve
 - [ ] A complete training step applies exactly one global optimizer update and changes the model digest.
 - [ ] Each committed step creates a complete verified checkpoint artifact.
 - [ ] Repeating a run ID with identical inputs queues the next step from the committed model; changing the seed, data or worker count is rejected.
-- [ ] A controller restart restores training runs, target steps, pause/resume state and in-flight gradient tasks.\n- [ ] An automatic training run queues its next step only after the previous global batch is verified, committed and checkpointed.\n- [ ] Pause during a running global batch lets that step finish, then prevents another batch from being queued.\n- [ ] Resume after pause continues from the latest committed model and stops exactly at the configured target.
+- [ ] A controller restart restores training runs, target steps, pause/resume state and in-flight gradient tasks.
+- [ ] An automatic training run queues its next step only after the previous global batch is verified, committed and checkpointed.
+- [ ] Pause during a running global batch lets that step finish, then prevents another batch from being queued.
+- [ ] Resume after pause continues from the latest committed model and stops exactly at the configured target.
+- [ ] An automatic run that hits a worker failure can be explicitly retried from the last committed model without counting the failed step.
 - [ ] A failed rank cancels sibling work, does not advance the global step and allows an explicit retry.
 - [ ] Repeat all applicable tests over Wi-Fi and Ethernet, then on Linux and Windows.
