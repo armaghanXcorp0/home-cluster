@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/artifactstore"
@@ -16,7 +17,15 @@ import (
 )
 
 func TestRestoreTinyByteLMTrainingRunFromVerifiedCheckpoint(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	configRoot := t.TempDir()
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("APPDATA", configRoot)
+	case "darwin":
+		t.Setenv("HOME", configRoot)
+	default:
+		t.Setenv("XDG_CONFIG_HOME", configRoot)
+	}
 	tokens := []byte("restore the exact dataset from a committed checkpoint")
 	model := trainingcore.NewModel(91)
 	modelSHA, err := trainingcore.ModelDigest(model)
