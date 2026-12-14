@@ -46,6 +46,12 @@ Complete this report on real Pop!_OS laptops and the Windows computer. CI succes
 | Workload result verification | Controller recomputes deterministic matrix digest and rejects mismatches | |
 | Lease recovery | Kill worker during a job; controller requeues after lease expiry | |
 | Workload cancellation | Queued task cancels immediately; running task reaches cancelled state on completion | |
+| Automatic training step target | Run commits exactly the configured number of global steps and does not queue another after completion | | |
+| Automatic next-step scheduling | Next batch is queued only after every rank is verified and the previous model/checkpoint commit is durable | | |
+| Pause during active global step | Current step finishes atomically, then status becomes paused and no further batch is queued | | |
+| Resume paused automatic run | Scheduler continues from the last committed model and stops at the saved target | | |
+| Restart during automatic run | Target, pause state, current batch and committed-step counter recover without duplicate optimizer updates | | |
+| Failed automatic training rank | Current step fails without advancing the model and the scheduler does not queue another automatic step | | |
 | Worker revocation | Assigned tasks are requeued or cancelled when member is revoked | | |
 | Uninstall | User data is preserved | | |
 
