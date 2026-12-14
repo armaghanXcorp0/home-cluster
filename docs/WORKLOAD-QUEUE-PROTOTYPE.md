@@ -78,6 +78,10 @@ The current training branch also adds a first distributed CPU training path on t
 6. Watch **Model training progress**. A step is committed only after every assigned computer returns a gradient that passes controller-side verification. The controller sample-weights the gradients, applies one global clipped-SGD update and writes a verified checkpoint artifact.
 7. To continue the same run, select **Queue training step** again with the same run ID, seed, worker count and text. The next step uses the previous committed model. Do not change those inputs for an existing run.
 
+A missing training-run record can also be reconstructed manually from a verified checkpoint while the controller authority and local artifact store are still available. In **Artifacts**, copy the full SHA-256 of a completed checkpoint. In **Workloads**, enter the original run ID, paste that digest into **Restore checkpoint SHA-256**, provide the exact original training text, and select **Restore checkpoint**. The agent verifies the artifact and checkpoint envelopes, run ID, dataset digest, tokenizer fingerprint, model digest, runner version, data cursor and optimizer configuration before restoring the committed model and next-step counter. It will not overwrite an existing run or accept different training text. After restore, queue the next step as usual.
+
+This is a per-run recovery path, not a replacement for the controller authority key/state backup: it does not recreate pairing membership, certificates, compute policies or the full workload queue after total loss of the authority state. Full-controller recovery and physical restore qualification remain open.
+
 An in-flight run and task batch are stored in the controller authority state. Worker leases recover abandoned assignments. A failed or cancelled rank fails the whole global step without advancing the model; the same run can be submitted again to retry that step. The desktop shows the committed step count, last loss, model digest and latest checkpoint digest.
 
 ### What the model does and does not prove
