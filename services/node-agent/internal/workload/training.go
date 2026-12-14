@@ -75,6 +75,7 @@ func executeTinyByteLMGradient(ctx context.Context, raw []byte, workers int) (js
 	var p TinyByteLMGradientPayload
 	if err := json.Unmarshal(raw, &p); err != nil { return nil, errors.New("tiny byte LM gradient payload is invalid") }
 	var gradient trainingcore.Gradient
+	var err error
 	if len(p.Pairs) > 0 {
 		gradient, err = trainingcore.ComputeGradientFromPackedBytePairsWithWorkers(p.RunID, p.Step, p.Rank, p.Model, p.Pairs, workers)
 	} else {
@@ -94,6 +95,7 @@ func verifyTinyByteLMGradient(payload, result []byte) error {
 	if err := d.Decode(&got); err != nil { return errors.New("tiny byte LM gradient result is invalid") }
 	if err := d.Decode(&struct{}{}); err != io.EOF { return errors.New("tiny byte LM gradient result must contain one JSON object") }
 	var want trainingcore.Gradient
+	var err error
 	if len(p.Pairs) > 0 {
 		want, err = trainingcore.ComputeGradientFromPackedBytePairs(p.RunID, p.Step, p.Rank, p.Model, p.Pairs)
 	} else {

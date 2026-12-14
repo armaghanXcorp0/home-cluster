@@ -65,3 +65,57 @@ func TestTinyByteLMGradientUsesConfiguredLocalCPUWorkers(t *testing.T) {
 	fourMemory,err:=EstimatedMemoryBytesForWorkers(tasks[0],4); if err!=nil { t.Fatal(err) }
 	if fourMemory<=oneMemory { t.Fatalf("parallel memory estimate did not scale with worker count: %d <= %d",fourMemory,oneMemory) }
 }
+
+
+func TestTinyByteLMPackedPairBatchRunsAndVerifies(t *testing.T) {
+	tokens := []byte("the packed-pair worker path must preserve samples while shuffling each epoch")
+	pairs, err := trainingcore.BuildShuffledBytePairs(tokens, 29, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := NewTinyByteLMGradientBatchFromPairs("packed-pair-run", 7, trainingcore.NewModel(31), pairs, 3, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 3 {
+		t.Fatalf("got %d rank tasks, want 3", len(tasks))
+	}
+	for _, task := range tasks {
+		var payload TinyByteLMGradientPayload
+		if err := json.Unmarshal(task.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if len(payload.Pairs) == 0 || len(payload.Tokens) != 0 || len(payload.Pairs)%2 != 0 {
+			t.Fatalf("rank %d did not receive a packed-pair shard: %+v", payload.Rank, payload)
+		}
+		result, err := Execute(context.Background(), task, Policy{Enabled: true, CPUWorkers: 4, MemoryLimitBytes: 64 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyResult(task, result); err != nil {
+			t.Fatalf("rank %d failed controller verification: %v", payload.Rank, err)
+		}
+	}
+}
+
+func TestTinyByteLMPackedPairPayloadRejectsMalformedShards(t *testing.T) {
+	tasks, err := NewTinyByteLMGradientBatchFromPairs(
+		"packed-pair-invalid", 0, trainingcore.NewModel(9),
+		[]byte{1, 2, 3, 4, 5, 6}, 2, time.Now(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload TinyByteLMGradientPayload
+	if err := json.Unmarshal(tasks[0].Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload.Pairs = append(payload.Pairs, 7)
+	malformed, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePayload(KindTinyByteLMGradient, malformed); err == nil {
+		t.Fatal("odd-length packed-pair shard was accepted")
+	}
+}
