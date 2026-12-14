@@ -33,6 +33,7 @@ import (
 const (
 	ListenAddress = "127.0.0.1:38291"
 	Protocol      = "homecluster.local.v1"
+	trainingRestoreRequestMaxBytes = 20 << 10
 )
 
 type Health struct {
@@ -89,6 +90,7 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/training/runtime", server.handleTrainingRuntime)
 	mux.HandleFunc("/v1/training/steps", server.handleTrainingStep)
 	mux.HandleFunc("/v1/training/runs", server.handleTrainingRuns)
+	mux.HandleFunc("/v1/training/restore", server.handleTrainingRestore)
 	mux.HandleFunc("/v1/tasks", server.handleTasks)
 	mux.HandleFunc("/v1/tasks/", server.handleTask)
 	mux.HandleFunc("/v1/storage/shares", server.handleStorageShares)
@@ -549,6 +551,42 @@ func (s *Server) handleTrainingStep(w http.ResponseWriter, r *http.Request) {
 	if err!=nil { http.Error(w,err.Error(),http.StatusBadRequest); return }
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w,map[string]any{"run":run,"batch_id":run.CurrentBatchID,"shard_count":len(tasks),"tasks":tasks})
+}
+
+func (s *Server) handleTrainingRestore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	authority, err := s.PairingAuthority()
+	if err != nil {
+		http.Error(w, "create a cluster on this computer before restoring training", http.StatusConflict)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, trainingRestoreRequestMaxBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request struct {
+		RunID string `json:"run_id"`
+		CheckpointSHA256 string `json:"checkpoint_sha256"`
+		Text string `json:"text"`
+	}
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid training checkpoint restore request", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "training restore request must contain one JSON object", http.StatusBadRequest)
+		return
+	}
+	summary, err := authority.RestoreTinyByteLMTrainingRunFromCheckpoint(request.RunID, request.CheckpointSHA256, []byte(request.Text))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, summary)
 }
 
 func (s *Server) handleTrainingRuns(w http.ResponseWriter, r *http.Request) {
