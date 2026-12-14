@@ -1,16 +1,79 @@
 package pairing
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/artifactstore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
+
+func TestRestoreTinyByteLMTrainingRunFromVerifiedCheckpoint(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	tokens := []byte("restore the exact dataset from a committed checkpoint")
+	model := trainingcore.NewModel(91)
+	modelSHA, err := trainingcore.ModelDigest(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	datasetDigest := sha256.Sum256(tokens)
+	tokenizerDigest := sha256.Sum256([]byte(tinyByteTokenizerFingerprint))
+	checkpoint := trainingcore.Checkpoint{
+		FormatVersion: trainingcore.CheckpointFormatVersion,
+		RunID: "recoverable-run",
+		CommittedStep: 3,
+		Model: model,
+		ModelSHA256: modelSHA,
+		DatasetSHA256: hex.EncodeToString(datasetDigest[:]),
+		TokenizerSHA256: hex.EncodeToString(tokenizerDigest[:]),
+		RunnerVersion: trainingcore.TinyByteLMRunnerVersion,
+		WorldSize: 1,
+		RandomSeed: 91,
+		DataCursor: 3 * uint64(len(tokens)-1),
+		Optimizer: trainingcore.OptimizerState{
+			Kind: "sgd",
+			LearningRate: defaultTrainingLearningRate,
+			MaxGradientNorm: defaultTrainingGradientNorm,
+		},
+	}
+	store, err := artifactstore.NewForCurrentUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := trainingcore.SaveCheckpointArtifact(store, "local", "restore-test.hcc", artifactstore.VisibilityCluster, checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	authority, err := NewAuthority("checkpoint-restore-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := authority.RestoreTinyByteLMTrainingRunFromCheckpoint("recoverable-run", manifest.SHA256, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.Status != trainingRunReady || restored.CompletedSteps != 3 || restored.NextStep != 3 {
+		t.Fatalf("restored run has incorrect committed progress: %+v", restored)
+	}
+	if restored.ModelSHA256 != modelSHA || restored.CheckpointSHA256 != manifest.SHA256 {
+		t.Fatalf("restored model/checkpoint digests do not match: %+v", restored)
+	}
+
+	if _, err := authority.RestoreTinyByteLMTrainingRunFromCheckpoint("recoverable-run", manifest.SHA256, []byte("different training data")); err == nil {
+		t.Fatal("restore accepted a dataset that does not match the checkpoint digest")
+	}
+	if _, err := authority.RestoreTinyByteLMTrainingRunFromCheckpoint("recoverable-run", manifest.SHA256, tokens); err == nil {
+		t.Fatal("restore overwrote an existing training run")
+	}
+}
 
 func TestTinyByteLMRunPersistsAndCommitsOneGlobalStep(t *testing.T) {
 	authority, err := NewAuthority("training-coordinator-test")
