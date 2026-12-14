@@ -553,36 +553,20 @@ func (s *Server) handleTrainingStep(w http.ResponseWriter, r *http.Request) {
 	if err:=decoder.Decode(&request); err!=nil { http.Error(w,"invalid training step request",http.StatusBadRequest); return }
 	if err:=decoder.Decode(&struct{}{}); err!=io.EOF { http.Error(w,"training request must contain one JSON object",http.StatusBadRequest); return }
 	trainingInput := []byte(request.Text)
+	isLegacyRun := false
 	for _, existingRun := range authority.ListTrainingRuns() {
-		if existingRun.RunID == request.RunID && existingRun.RunnerVersion == trainingcore.LegacyTinyByteLMRunnerVersion {
-			// Existing v1 runs are pinned to the original raw byte stream.
+		if existingRun.RunID == request.RunID {
+			isLegacyRun = existingRun.RunnerVersion == trainingcore.LegacyTinyByteLMRunnerVersion
 			break
 		}
+	}
+	if !isLegacyRun {
 		corpus, corpusErr := trainingcore.BuildDocumentCorpus(trainingInput)
 		if corpusErr != nil {
 			http.Error(w, corpusErr.Error(), http.StatusBadRequest)
 			return
 		}
 		trainingInput = corpus
-		break
-	}
-	if len(trainingInput) == len([]byte(request.Text)) && string(trainingInput) == request.Text {
-		// New runs also pass through the canonical document builder.
-		isLegacy := false
-		for _, existingRun := range authority.ListTrainingRuns() {
-			if existingRun.RunID == request.RunID && existingRun.RunnerVersion == trainingcore.LegacyTinyByteLMRunnerVersion {
-				isLegacy = true
-				break
-			}
-		}
-		if !isLegacy {
-			var corpusErr error
-			trainingInput, corpusErr = trainingcore.BuildDocumentCorpus(trainingInput)
-			if corpusErr != nil {
-				http.Error(w, corpusErr.Error(), http.StatusBadRequest)
-				return
-			}
-		}
 	}
 	run, tasks, err := authority.QueueTinyByteLMTrainingStep(request.RunID, request.Seed, trainingInput, request.WorldSize)
 	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
