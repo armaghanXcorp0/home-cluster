@@ -129,6 +129,117 @@ func deleteTrainingRunCheckpoint(sha string) {
 	_ = store.Delete("local",sha)
 }
 
+// RestoreTinyByteLMTrainingRunFromCheckpoint reconstructs a missing run record
+// from a verified checkpoint and the exact original UTF-8 training bytes. It
+// intentionally rejects a different dataset, tokenizer, runner or optimizer.
+func (a *Authority) RestoreTinyByteLMTrainingRunFromCheckpoint(runID, checkpointSHA string, tokens []byte) (TrainingRunSummary, error) {
+	if runID == "" || len(runID) > 128 {
+		return TrainingRunSummary{}, errors.New("training run ID must contain between 1 and 128 bytes")
+	}
+	if len(tokens) < 2 || len(tokens) > trainingcore.MaxDatasetBytes {
+		return TrainingRunSummary{}, fmt.Errorf("training text must contain between 2 and %d UTF-8 bytes", trainingcore.MaxDatasetBytes)
+	}
+	if len(checkpointSHA) != 64 {
+		return TrainingRunSummary{}, errors.New("checkpoint SHA-256 must contain 64 lowercase hexadecimal characters")
+	}
+	if decoded, err := hex.DecodeString(checkpointSHA); err != nil || hex.EncodeToString(decoded) != checkpointSHA {
+		return TrainingRunSummary{}, errors.New("checkpoint SHA-256 must contain 64 lowercase hexadecimal characters")
+	}
+
+	store, err := artifactstore.NewForCurrentUser()
+	if err != nil {
+		return TrainingRunSummary{}, fmt.Errorf("open local checkpoint store: %w", err)
+	}
+	checkpoint, err := trainingcore.LoadCheckpointArtifact(store, "local", checkpointSHA)
+	if err != nil {
+		return TrainingRunSummary{}, fmt.Errorf("verify training checkpoint: %w", err)
+	}
+	if checkpoint.RunID != runID {
+		return TrainingRunSummary{}, errors.New("checkpoint belongs to a different training run")
+	}
+
+	datasetDigest := sha256.Sum256(tokens)
+	if hex.EncodeToString(datasetDigest[:]) != checkpoint.DatasetSHA256 {
+		return TrainingRunSummary{}, errors.New("training text does not match the checkpoint dataset digest")
+	}
+	tokenizerDigest := sha256.Sum256([]byte(tinyByteTokenizerFingerprint))
+	tokenizerSHA := hex.EncodeToString(tokenizerDigest[:])
+	if checkpoint.TokenizerSHA256 != tokenizerSHA {
+		return TrainingRunSummary{}, errors.New("checkpoint tokenizer does not match this training runtime")
+	}
+	if checkpoint.CommittedStep == 0 {
+		return TrainingRunSummary{}, errors.New("checkpoint does not contain a committed training step")
+	}
+	samplesPerStep := uint64(len(tokens) - 1)
+	if samplesPerStep == 0 || checkpoint.CommittedStep > trainingcore.MaxDataCursor/samplesPerStep ||
+		checkpoint.DataCursor != checkpoint.CommittedStep*samplesPerStep {
+		return TrainingRunSummary{}, errors.New("checkpoint data cursor does not match the supplied training text")
+	}
+	if checkpoint.WorldSize > len(tokens)-1 {
+		return TrainingRunSummary{}, errors.New("checkpoint worker count exceeds the available training samples")
+	}
+	if checkpoint.Optimizer.Kind != "sgd" ||
+		checkpoint.Optimizer.LearningRate != defaultTrainingLearningRate ||
+		checkpoint.Optimizer.MaxGradientNorm != defaultTrainingGradientNorm {
+		return TrainingRunSummary{}, errors.New("checkpoint optimizer settings are not supported by this training runtime")
+	}
+
+	now := a.now().UTC()
+	run := TrainingRun{
+		RunID: runID,
+		Model: checkpoint.Model,
+		Tokens: append([]byte(nil), tokens...),
+		WorldSize: checkpoint.WorldSize,
+		RandomSeed: checkpoint.RandomSeed,
+		DatasetSHA256: checkpoint.DatasetSHA256,
+		TokenizerSHA256: checkpoint.TokenizerSHA256,
+		NextStep: checkpoint.CommittedStep,
+		CompletedSteps: checkpoint.CommittedStep,
+		Status: trainingRunReady,
+		ModelSHA256: checkpoint.ModelSHA256,
+		CheckpointSHA256: checkpointSHA,
+		CreatedAtUTC: now,
+		UpdatedAtUTC: now,
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.trainingRuns == nil {
+		a.trainingRuns = make(map[string]TrainingRun)
+	}
+	if _, exists := a.trainingRuns[runID]; exists {
+		return TrainingRunSummary{}, errors.New("a training run with this ID already exists; restore is only for a missing run record")
+	}
+
+	pruned := make(map[string]TrainingRun)
+	if len(a.trainingRuns) >= maxPersistedTrainingRuns {
+		oldest := make([]TrainingRun, 0, len(a.trainingRuns))
+		for _, existing := range a.trainingRuns {
+			if existing.Status != trainingRunRunning {
+				oldest = append(oldest, existing)
+			}
+		}
+		sort.Slice(oldest, func(i, j int) bool {
+			return oldest[i].UpdatedAtUTC.Before(oldest[j].UpdatedAtUTC)
+		})
+		if len(oldest) == 0 {
+			return TrainingRunSummary{}, errors.New("all persisted training-run slots are active; cannot restore another run")
+		}
+		pruned[oldest[0].RunID] = oldest[0]
+		delete(a.trainingRuns, oldest[0].RunID)
+	}
+
+	a.trainingRuns[runID] = run
+	if err := a.saveLocked(); err != nil {
+		delete(a.trainingRuns, runID)
+		for id, previous := range pruned {
+			a.trainingRuns[id] = previous
+		}
+		return TrainingRunSummary{}, fmt.Errorf("persist restored training run: %w", err)
+	}
+	return summarizeTrainingRun(run), nil
+}
+
 func summarizeTrainingRun(run TrainingRun) TrainingRunSummary {
 	return TrainingRunSummary{
 		RunID: run.RunID, Status: run.Status, WorldSize: run.WorldSize,
