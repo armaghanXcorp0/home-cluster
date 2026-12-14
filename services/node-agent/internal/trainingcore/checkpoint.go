@@ -16,6 +16,7 @@ const (
 	TinyByteLMRunnerVersion = "homecluster-tiny-byte-lm-go-v1"
 	MaxCheckpointBytes      = 4 << 20
 	MaxDataCursor           = 1 << 40
+	MaxAutomaticTrainingSteps = 10000
 )
 
 // OptimizerState records the complete configuration needed by this stateless
@@ -35,6 +36,7 @@ type Checkpoint struct {
 	FormatVersion int
 	RunID         string
 	CommittedStep uint64
+	TargetSteps   uint64
 	Model         Model
 	ModelSHA256   string
 	DatasetSHA256 string
@@ -132,6 +134,9 @@ func (checkpoint Checkpoint) Validate() error {
 	}
 	if checkpoint.WorldSize < 1 || checkpoint.WorldSize > MaxWorldSize {
 		return errors.New("checkpoint world size is outside the supported range")
+	}
+	if checkpoint.TargetSteps > MaxAutomaticTrainingSteps || (checkpoint.TargetSteps > 0 && checkpoint.CommittedStep > checkpoint.TargetSteps) {
+		return errors.New("checkpoint automatic training target is invalid")
 	}
 	if checkpoint.DataCursor > MaxDataCursor {
 		return errors.New("checkpoint data cursor exceeds the supported range")
