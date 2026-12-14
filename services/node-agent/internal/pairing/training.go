@@ -18,6 +18,9 @@ const (
 	trainingRunReady = "ready"
 	trainingRunRunning = "running"
 	trainingRunFailed = "failed"
+	trainingRunPaused = "paused"
+	trainingRunCompleted = "completed"
+	maxAutoTrainingSteps = 10000
 	maxPersistedTrainingRuns = 16
 	defaultTrainingLearningRate = 0.12
 	defaultTrainingGradientNorm = 1.5
@@ -30,6 +33,9 @@ type TrainingRun struct {
 	Model trainingcore.Model `json:"model"`
 	Tokens []byte `json:"tokens"`
 	WorldSize int `json:"world_size"`
+	TargetSteps uint64 `json:"target_steps,omitempty"`
+	AutoRun bool `json:"auto_run,omitempty"`
+	Paused bool `json:"paused,omitempty"`
 	RandomSeed int64 `json:"random_seed"`
 	DatasetSHA256 string `json:"dataset_sha256"`
 	TokenizerSHA256 string `json:"tokenizer_sha256"`
@@ -50,6 +56,9 @@ type TrainingRunSummary struct {
 	RunID string `json:"run_id"`
 	Status string `json:"status"`
 	WorldSize int `json:"world_size"`
+	TargetSteps uint64 `json:"target_steps,omitempty"`
+	AutoRun bool `json:"auto_run,omitempty"`
+	Paused bool `json:"paused,omitempty"`
 	RandomSeed int64 `json:"random_seed"`
 	NextStep uint64 `json:"next_step"`
 	CompletedSteps uint64 `json:"completed_steps"`
@@ -243,7 +252,8 @@ func (a *Authority) RestoreTinyByteLMTrainingRunFromCheckpoint(runID, checkpoint
 
 func summarizeTrainingRun(run TrainingRun) TrainingRunSummary {
 	return TrainingRunSummary{
-		RunID: run.RunID, Status: run.Status, WorldSize: run.WorldSize, RandomSeed: run.RandomSeed,
+		RunID: run.RunID, Status: run.Status, WorldSize: run.WorldSize,
+		TargetSteps: run.TargetSteps, AutoRun: run.AutoRun, Paused: run.Paused, RandomSeed: run.RandomSeed,
 		NextStep: run.NextStep, CompletedSteps: run.CompletedSteps,
 		ModelSHA256: run.ModelSHA256, CheckpointSHA256: run.CheckpointSHA256, DatasetSHA256: run.DatasetSHA256,
 		LastLoss: run.LastLoss, LastGradientNorm: run.LastGradientNorm,
@@ -256,6 +266,20 @@ func summarizeTrainingRun(run TrainingRun) TrainingRunSummary {
 // the next immutable gradient batch. Repeating a request while that step is
 // already running returns the existing tasks, making desktop retries safe.
 func (a *Authority) QueueTinyByteLMTrainingStep(runID string, seed int64, tokens []byte, worldSize int) (TrainingRunSummary, []workload.Task, error) {
+	return a.queueTinyByteLMTrainingStep(runID, seed, tokens, worldSize, 0, false)
+}
+
+// StartTinyByteLMTrainingRun queues the first global step and persists an
+// automatic step target. Further steps are queued only after the previous
+// global batch has been verified and committed.
+func (a *Authority) StartTinyByteLMTrainingRun(runID string, seed int64, tokens []byte, worldSize int, targetSteps uint64) (TrainingRunSummary, []workload.Task, error) {
+	if targetSteps < 1 || targetSteps > maxAutoTrainingSteps {
+		return TrainingRunSummary{}, nil, fmt.Errorf("automatic training must target between 1 and %d global steps", maxAutoTrainingSteps)
+	}
+	return a.queueTinyByteLMTrainingStep(runID, seed, tokens, worldSize, targetSteps, true)
+}
+
+func (a *Authority) queueTinyByteLMTrainingStep(runID string, seed int64, tokens []byte, worldSize int, targetSteps uint64, autoRun bool) (TrainingRunSummary, []workload.Task, error) {
 	if runID == "" || len(runID) > 128 {
 		return TrainingRunSummary{}, nil, errors.New("training run ID must contain between 1 and 128 bytes")
 	}
@@ -281,6 +305,12 @@ func (a *Authority) QueueTinyByteLMTrainingStep(runID string, seed int64, tokens
 		if run.RandomSeed != seed || run.WorldSize != worldSize || run.DatasetSHA256 != datasetSHA {
 			return TrainingRunSummary{}, nil, errors.New("an existing run cannot change its seed, worker count or training text")
 		}
+		if run.AutoRun != autoRun || run.TargetSteps != targetSteps {
+			return TrainingRunSummary{}, nil, errors.New("an existing run cannot change between manual and automatic training or change its target steps")
+		}
+		if run.Status == trainingRunPaused || run.Status == trainingRunCompleted {
+			return TrainingRunSummary{}, nil, fmt.Errorf("training run is %s; use the matching resume control or create a new run", run.Status)
+		}
 		if run.Status == trainingRunRunning {
 			existing := make([]workload.Task, 0, worldSize)
 			for _, task := range a.workloadTasks {
@@ -305,7 +335,7 @@ func (a *Authority) QueueTinyByteLMTrainingStep(runID string, seed int64, tokens
 		now := a.now().UTC()
 		run = TrainingRun{
 			RunID: runID, Model: model, Tokens: append([]byte(nil), tokens...),
-			WorldSize: worldSize, RandomSeed: seed,
+			WorldSize: worldSize, TargetSteps: targetSteps, AutoRun: autoRun, RandomSeed: seed,
 			DatasetSHA256: datasetSHA, TokenizerSHA256: tokenizerSHA,
 			Status: trainingRunReady, ModelSHA256: modelSHA,
 			CreatedAtUTC: now, UpdatedAtUTC: now,
@@ -434,6 +464,8 @@ func (a *Authority) failTrainingBatchLocked(runID, batchID, reason string) {
 	run, exists := a.trainingRuns[runID]
 	if !exists { return }
 	run.Status = trainingRunFailed
+	run.AutoRun = false
+	run.Paused = false
 	run.LastError = reason
 	if run.LastError == "" { run.LastError = "a training rank failed or was cancelled" }
 	run.CurrentBatchID = ""
@@ -519,10 +551,133 @@ func (a *Authority) commitTrainingBatchLocked(batchID string) error {
 	checkpointSHA, err := a.checkpointSaver(run)
 	if err != nil { return err }
 	run.CheckpointSHA256 = checkpointSHA
-	run.Status = trainingRunReady
+	switch {
+	case run.Paused:
+		run.Status = trainingRunPaused
+	case run.AutoRun && run.TargetSteps > 0 && run.CompletedSteps >= run.TargetSteps:
+		run.Status = trainingRunCompleted
+		run.AutoRun = false
+	default:
+		run.Status = trainingRunReady
+	}
 	run.CurrentBatchID = ""
 	run.LastError = ""
 	run.UpdatedAtUTC = a.now().UTC()
 	a.trainingRuns[runID] = run
 	return nil
+}
+
+func (a *Authority) PauseTinyByteLMTrainingRun(runID string) (TrainingRunSummary, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	run, exists := a.trainingRuns[runID]
+	if !exists {
+		return TrainingRunSummary{}, errors.New("training run was not found")
+	}
+	if run.TargetSteps == 0 || run.Status == trainingRunFailed || run.Status == trainingRunCompleted {
+		return TrainingRunSummary{}, errors.New("only an active automatic training run can be paused")
+	}
+	if run.Paused {
+		return summarizeTrainingRun(run), nil
+	}
+	previous := run
+	run.AutoRun = false
+	run.Paused = true
+	if run.Status == trainingRunReady {
+		run.Status = trainingRunPaused
+	}
+	run.UpdatedAtUTC = a.now().UTC()
+	a.trainingRuns[runID] = run
+	if err := a.saveLocked(); err != nil {
+		a.trainingRuns[runID] = previous
+		return TrainingRunSummary{}, fmt.Errorf("persist training pause: %w", err)
+	}
+	return summarizeTrainingRun(run), nil
+}
+
+func (a *Authority) ResumeTinyByteLMTrainingRun(runID string) (TrainingRunSummary, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	run, exists := a.trainingRuns[runID]
+	if !exists {
+		return TrainingRunSummary{}, errors.New("training run was not found")
+	}
+	if run.TargetSteps == 0 || run.Status == trainingRunFailed || run.Status == trainingRunCompleted {
+		return TrainingRunSummary{}, errors.New("only a paused or active automatic training run can be resumed")
+	}
+	if run.CompletedSteps >= run.TargetSteps {
+		previous := run
+		run.Status = trainingRunCompleted
+		run.AutoRun = false
+		run.Paused = false
+		run.UpdatedAtUTC = a.now().UTC()
+		a.trainingRuns[runID] = run
+		if err := a.saveLocked(); err != nil {
+			a.trainingRuns[runID] = previous
+			return TrainingRunSummary{}, fmt.Errorf("persist completed training state: %w", err)
+		}
+		return summarizeTrainingRun(run), nil
+	}
+	if !run.Paused && run.AutoRun {
+		return summarizeTrainingRun(run), nil
+	}
+	previous := run
+	run.AutoRun = true
+	run.Paused = false
+	if run.Status == trainingRunPaused {
+		run.Status = trainingRunReady
+	}
+	run.UpdatedAtUTC = a.now().UTC()
+	a.trainingRuns[runID] = run
+	if err := a.saveLocked(); err != nil {
+		a.trainingRuns[runID] = previous
+		return TrainingRunSummary{}, fmt.Errorf("persist training resume: %w", err)
+	}
+	return summarizeTrainingRun(run), nil
+}
+
+// AdvanceAutoTrainingRuns is safe to call periodically from the controller
+// loop. Each step is queued only when the previous step has committed and
+// enough distinct opted-in computers are currently available.
+func (a *Authority) AdvanceAutoTrainingRuns() error {
+	a.mu.Lock()
+	candidates := make([]TrainingRun, 0)
+	for _, run := range a.trainingRuns {
+		if run.AutoRun && !run.Paused && run.Status == trainingRunReady {
+			candidates = append(candidates, run)
+		}
+	}
+	a.mu.Unlock()
+
+	var firstErr error
+	for _, run := range candidates {
+		if run.CompletedSteps >= run.TargetSteps {
+			a.mu.Lock()
+			current, exists := a.trainingRuns[run.RunID]
+			if exists && current.AutoRun && current.Status == trainingRunReady && current.CompletedSteps >= current.TargetSteps {
+				previous := current
+				current.Status = trainingRunCompleted
+				current.AutoRun = false
+				current.UpdatedAtUTC = a.now().UTC()
+				a.trainingRuns[run.RunID] = current
+				if err := a.saveLocked(); err != nil {
+					a.trainingRuns[run.RunID] = previous
+					if firstErr == nil {
+						firstErr = fmt.Errorf("persist completed automatic run %q: %w", run.RunID, err)
+					}
+				}
+			}
+			a.mu.Unlock()
+			continue
+		}
+		if a.TrainingWorkerCount() < run.WorldSize {
+			continue
+		}
+		if _, _, err := a.queueTinyByteLMTrainingStep(run.RunID, run.RandomSeed, run.Tokens, run.WorldSize, run.TargetSteps, true); err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("queue next automatic training step for %q: %w", run.RunID, err)
+			}
+		}
+	}
+	return firstErr
 }
