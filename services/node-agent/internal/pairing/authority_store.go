@@ -137,7 +137,11 @@ func (a *Authority) loadState() error {
 		if id == "" || run.RunID != id || len(run.Tokens) < 2 || len(run.Tokens) > trainingcore.MaxDatasetBytes {
 			return fmt.Errorf("training run %q has invalid identity or data", id)
 		}
-		if run.WorldSize < 1 || run.WorldSize > trainingcore.MaxWorldSize || run.WorldSize > len(run.Tokens)-1 {
+		sampleCount := len(run.Tokens) - 1
+		if run.RunnerVersion == trainingcore.TinyByteLMRunnerVersion {
+			sampleCount = trainingcore.CountBytePairSamples(run.Tokens)
+		}
+		if run.WorldSize < 1 || run.WorldSize > trainingcore.MaxWorldSize || run.WorldSize > sampleCount {
 			return fmt.Errorf("training run %q has an invalid worker count", id)
 		}
 		if run.Status != trainingRunReady && run.Status != trainingRunRunning &&

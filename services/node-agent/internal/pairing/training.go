@@ -79,16 +79,20 @@ func saveTrainingRunCheckpoint(run TrainingRun) (string, error) {
 	if run.NextStep == 0 || run.CompletedSteps == 0 {
 		return "", errors.New("cannot checkpoint an uncommitted training run")
 	}
-	samplesPerEpoch := uint64(len(run.Tokens)-1)
+	runnerVersion := run.RunnerVersion
+	if runnerVersion == "" {
+		runnerVersion = trainingcore.LegacyTinyByteLMRunnerVersion
+	}
+	sampleCount := len(run.Tokens) - 1
+	if runnerVersion == trainingcore.TinyByteLMRunnerVersion {
+		sampleCount = trainingcore.CountBytePairSamples(run.Tokens)
+	}
+	samplesPerEpoch := uint64(sampleCount)
 	if samplesPerEpoch == 0 || run.CompletedSteps > trainingcore.MaxDataCursor/samplesPerEpoch {
 		return "", errors.New("training data cursor exceeds the supported checkpoint range")
 	}
 	runHash := sha256.Sum256([]byte(run.RunID))
 	name := fmt.Sprintf("tiny-byte-lm-%s-step-%d.hcc", hex.EncodeToString(runHash[:8]), run.CompletedSteps)
-	runnerVersion := run.RunnerVersion
-	if runnerVersion == "" {
-		runnerVersion = trainingcore.LegacyTinyByteLMRunnerVersion
-	}
 	checkpoint := trainingcore.Checkpoint{
 		FormatVersion: trainingcore.CheckpointFormatVersion,
 		RunID: run.RunID,
@@ -175,9 +179,18 @@ func (a *Authority) RestoreTinyByteLMTrainingRunFromCheckpoint(runID, checkpoint
 		return TrainingRunSummary{}, errors.New("checkpoint belongs to a different training run")
 	}
 
-	datasetDigest := sha256.Sum256(tokens)
+	originalTokens := append([]byte(nil), tokens...)
+	datasetDigest := sha256.Sum256(originalTokens)
 	if hex.EncodeToString(datasetDigest[:]) != checkpoint.DatasetSHA256 {
-		return TrainingRunSummary{}, errors.New("training text does not match the checkpoint dataset digest")
+		canonicalCorpus, corpusErr := trainingcore.BuildDocumentCorpus(originalTokens)
+		if corpusErr != nil {
+			return TrainingRunSummary{}, errors.New("training text does not match the checkpoint dataset digest")
+		}
+		canonicalDigest := sha256.Sum256(canonicalCorpus)
+		if hex.EncodeToString(canonicalDigest[:]) != checkpoint.DatasetSHA256 {
+			return TrainingRunSummary{}, errors.New("training text does not match the checkpoint dataset digest")
+		}
+		tokens = canonicalCorpus
 	}
 	tokenizerDigest := sha256.Sum256([]byte(tinyByteTokenizerFingerprint))
 	tokenizerSHA := hex.EncodeToString(tokenizerDigest[:])
@@ -187,12 +200,16 @@ func (a *Authority) RestoreTinyByteLMTrainingRunFromCheckpoint(runID, checkpoint
 	if checkpoint.CommittedStep == 0 {
 		return TrainingRunSummary{}, errors.New("checkpoint does not contain a committed training step")
 	}
-	samplesPerStep := uint64(len(tokens) - 1)
+	sampleCount := len(tokens) - 1
+	if checkpoint.RunnerVersion == trainingcore.TinyByteLMRunnerVersion {
+		sampleCount = trainingcore.CountBytePairSamples(tokens)
+	}
+	samplesPerStep := uint64(sampleCount)
 	if samplesPerStep == 0 || checkpoint.CommittedStep > trainingcore.MaxDataCursor/samplesPerStep ||
 		checkpoint.DataCursor != checkpoint.CommittedStep*samplesPerStep {
 		return TrainingRunSummary{}, errors.New("checkpoint data cursor does not match the supplied training text")
 	}
-	if checkpoint.WorldSize > len(tokens)-1 {
+	if checkpoint.WorldSize > sampleCount {
 		return TrainingRunSummary{}, errors.New("checkpoint worker count exceeds the available training samples")
 	}
 	if checkpoint.Optimizer.Kind != "sgd" ||
@@ -306,8 +323,8 @@ func (a *Authority) queueTinyByteLMTrainingStep(runID string, seed int64, tokens
 	if len(tokens) < 2 || len(tokens) > trainingcore.MaxDatasetBytes {
 		return TrainingRunSummary{}, nil, fmt.Errorf("training text must contain between 2 and %d UTF-8 bytes", trainingcore.MaxDatasetBytes)
 	}
-	if worldSize < 1 || worldSize > trainingcore.MaxWorldSize || worldSize > len(tokens)-1 {
-		return TrainingRunSummary{}, nil, errors.New("worker count must be between 1 and the number of next-byte samples (maximum 64)")
+	if worldSize < 1 || worldSize > trainingcore.MaxWorldSize {
+		return TrainingRunSummary{}, nil, errors.New("worker count must be between 1 and 64")
 	}
 	datasetDigest := sha256.Sum256(tokens)
 	datasetSHA := hex.EncodeToString(datasetDigest[:])
@@ -363,6 +380,13 @@ func (a *Authority) queueTinyByteLMTrainingStep(runID string, seed int64, tokens
 		}
 	}
 
+	sampleCount := len(run.Tokens) - 1
+	if run.RunnerVersion == trainingcore.TinyByteLMRunnerVersion {
+		sampleCount = trainingcore.CountBytePairSamples(run.Tokens)
+	}
+	if sampleCount < 1 || worldSize > sampleCount {
+		return TrainingRunSummary{}, nil, errors.New("worker shards must not exceed the number of valid adjacent-byte samples")
+	}
 	if worldSize > a.trainingWorkerCountLocked(a.now().UTC()) {
 		return TrainingRunSummary{}, nil, fmt.Errorf("training step requests %d ranks but only %d distinct online opted-in computers are available", worldSize, a.trainingWorkerCountLocked(a.now().UTC()))
 	}
