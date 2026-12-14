@@ -562,11 +562,12 @@ func (a *Authority) commitTrainingBatchLocked(batchID string) error {
 	if err != nil { return err }
 	run.CheckpointSHA256 = checkpointSHA
 	switch {
-	case run.Paused:
-		run.Status = trainingRunPaused
-	case run.AutoRun && run.TargetSteps > 0 && run.CompletedSteps >= run.TargetSteps:
+	case run.TargetSteps > 0 && run.CompletedSteps >= run.TargetSteps:
 		run.Status = trainingRunCompleted
 		run.AutoRun = false
+		run.Paused = false
+	case run.Paused:
+		run.Status = trainingRunPaused
 	default:
 		run.Status = trainingRunReady
 	}
