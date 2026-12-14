@@ -5,22 +5,106 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 const MaxPackedBytePairBytes = 2 * (MaxDatasetBytes - 1)
 
+// DocumentBoundaryByte is outside the valid UTF-8 byte range. It marks the
+// boundary between independent source documents in a canonical training corpus.
+const DocumentBoundaryByte byte = 0xff
+
+// BuildDocumentCorpus converts UTF-8 text with blank-line-separated documents
+// into a bounded byte corpus. Newlines inside a paragraph remain ordinary bytes;
+// blank lines create an explicit boundary so no training pair crosses documents.
+func BuildDocumentCorpus(text []byte) ([]byte, error) {
+	if len(text) < 2 || len(text) > MaxDatasetBytes {
+		return nil, fmt.Errorf("training text must contain between 2 and %d UTF-8 bytes", MaxDatasetBytes)
+	}
+	if !utf8.Valid(text) {
+		return nil, errors.New("training text must be valid UTF-8")
+	}
+	normalized := strings.ReplaceAll(string(text), "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	documents := make([][]byte, 0, 4)
+	var current strings.Builder
+	flush := func() {
+		if current.Len() == 0 {
+			return
+		}
+		documents = append(documents, []byte(current.String()))
+		current.Reset()
+	}
+	for _, line := range strings.Split(normalized, "\n") {
+		if strings.TrimSpace(line) == "" {
+			flush()
+			continue
+		}
+		if current.Len() > 0 {
+			current.WriteByte('\n')
+		}
+		current.WriteString(line)
+	}
+	flush()
+	if len(documents) == 0 {
+		return nil, errors.New("training text must contain at least one non-empty document")
+	}
+	totalBytes := len(documents) - 1
+	for _, document := range documents {
+		totalBytes += len(document)
+	}
+	if totalBytes > MaxDatasetBytes {
+		return nil, fmt.Errorf("combined training documents exceed the %d-byte limit", MaxDatasetBytes)
+	}
+	corpus := make([]byte, 0, totalBytes)
+	for index, document := range documents {
+		if index > 0 {
+			corpus = append(corpus, DocumentBoundaryByte)
+		}
+		corpus = append(corpus, document...)
+	}
+	if CountBytePairSamples(corpus) == 0 {
+		return nil, errors.New("training documents must contain at least one adjacent-byte sample")
+	}
+	return corpus, nil
+}
+
+// CountBytePairSamples counts within-document adjacent-byte predictions and
+// excludes artificial transitions into or out of the document-boundary marker.
+func CountBytePairSamples(tokens []byte) int {
+	samples := 0
+	for index := 0; index+1 < len(tokens); index++ {
+		if tokens[index] == DocumentBoundaryByte || tokens[index+1] == DocumentBoundaryByte {
+			continue
+		}
+		samples++
+	}
+	return samples
+}
+
 // BuildShuffledBytePairs creates one deterministic epoch containing every
-// adjacent-byte prediction sample exactly once. The run seed and global step
-// select a different order for each epoch without changing the dataset digest.
+// valid within-document adjacent-byte sample exactly once. It never creates a
+// pair across a document boundary. Retrying an uncommitted step reproduces order.
 func BuildShuffledBytePairs(tokens []byte, seed int64, step uint64) ([]byte, error) {
 	if len(tokens) < 2 || len(tokens) > MaxDatasetBytes {
 		return nil, fmt.Errorf("training dataset must contain between 2 and %d UTF-8 bytes", MaxDatasetBytes)
 	}
-	sampleCount := len(tokens) - 1
-	indices := rand.New(rand.NewSource(shuffleSeed(seed, step))).Perm(sampleCount)
-	pairs := make([]byte, sampleCount*2)
-	for position, sample := range indices {
+	indices := make([]int, 0, len(tokens)-1)
+	for index := 0; index+1 < len(tokens); index++ {
+		if tokens[index] == DocumentBoundaryByte || tokens[index+1] == DocumentBoundaryByte {
+			continue
+		}
+		indices = append(indices, index)
+	}
+	if len(indices) == 0 {
+		return nil, errors.New("training dataset contains no adjacent-byte samples")
+	}
+	order := rand.New(rand.NewSource(shuffleSeed(seed, step))).Perm(len(indices))
+	pairs := make([]byte, len(indices)*2)
+	for position, shuffledIndex := range order {
+		sample := indices[shuffledIndex]
 		pairs[position*2] = tokens[sample]
 		pairs[position*2+1] = tokens[sample+1]
 	}

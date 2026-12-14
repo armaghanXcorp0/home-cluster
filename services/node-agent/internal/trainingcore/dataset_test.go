@@ -131,3 +131,52 @@ func TestPackedPairGradientLocalParallelismMatchesSerial(t *testing.T) {
 		}
 	}
 }
+
+
+func TestDocumentCorpusSeparatesDocumentsWithoutCrossBoundaryPairs(t *testing.T) {
+	input := []byte("alpha βeta\ncontinued paragraph\n\nsecond document\n\nthird sample")
+	corpus, err := BuildDocumentCorpus(input)
+	if err != nil { t.Fatal(err) }
+	parts := bytes.Split(corpus, []byte{DocumentBoundaryByte})
+	if len(parts) != 3 { t.Fatalf("got %d documents, want 3", len(parts)) }
+	wantSamples := 0
+	for _, part := range parts {
+		if len(part) == 0 { t.Fatal("empty document was retained") }
+		wantSamples += len(part)-1
+	}
+	if got := CountBytePairSamples(corpus); got != wantSamples {
+		t.Fatalf("sample count = %d, want %d", got, wantSamples)
+	}
+	pairs, err := BuildShuffledBytePairs(corpus, 17, 9)
+	if err != nil { t.Fatal(err) }
+	if len(pairs) != wantSamples*2 { t.Fatalf("pair bytes = %d, want %d", len(pairs), wantSamples*2) }
+	for index:=0; index<len(pairs); index+=2 {
+		if pairs[index] == DocumentBoundaryByte || pairs[index+1] == DocumentBoundaryByte {
+			t.Fatalf("document marker leaked into sample %d", index/2)
+		}
+	}
+}
+
+func TestDocumentCorpusIsCanonicalAndRejectsInvalidInput(t *testing.T) {
+	first, err := BuildDocumentCorpus([]byte("first document\r\n\r\nsecond document"))
+	if err != nil { t.Fatal(err) }
+	second, err := BuildDocumentCorpus([]byte("first document\n\nsecond document"))
+	if err != nil { t.Fatal(err) }
+	if !bytes.Equal(first, second) { t.Fatal("CRLF and LF did not produce the same canonical corpus") }
+	for _, invalid := range [][]byte{[]byte("\n\n  \r\n"), {0xff,0xfe,0xfd}, []byte("x")} {
+		if _, err := BuildDocumentCorpus(invalid); err == nil {
+			t.Errorf("invalid document input %q was accepted", invalid)
+		}
+	}
+}
+
+func TestDocumentBoundariesDoNotChangeSingleDocumentSampleCount(t *testing.T) {
+	legacy := []byte("legacy single-document stream remains unchanged")
+	if got := CountBytePairSamples(legacy); got != len(legacy)-1 {
+		t.Fatalf("single-document sample count = %d, want %d", got, len(legacy)-1)
+	}
+	corpus := append(append([]byte("abc"), DocumentBoundaryByte), []byte("xyz")...)
+	if got := CountBytePairSamples(corpus); got != 4 {
+		t.Fatalf("document-separated sample count = %d, want 4", got)
+	}
+}
