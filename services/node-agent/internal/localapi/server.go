@@ -1124,6 +1124,10 @@ func (s *Server) handleControllerBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if _, memberErr := pairtransport.LoadMembershipStatus(); memberErr == nil {
+		http.Error(w, "leave the currently joined cluster before restoring a controller identity on this computer", http.StatusConflict)
+		return
+	}
 	if err := s.clusterStore.Restore(material.Cluster, material.AuthorityPrivateKey, material.StateJSON); err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return

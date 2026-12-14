@@ -1090,8 +1090,8 @@ function App() {
                 <small>Use the same password during restore. Store it separately from the .hcbak file.</small>
               </label>
               <div className="workload-action-row">
-                <button className="button button--primary" disabled={controllerBackupBusy || !clusterState?.configured || controllerBackupPassphrase.length < 12} onClick={() => void exportControllerBackup()}>{controllerBackupBusy ? "Working…" : "Export encrypted backup"}</button>
-                <button className="button button--secondary" disabled={controllerBackupBusy || clusterState?.configured || controllerBackupPassphrase.length < 12} onClick={() => void restoreControllerBackup()}>{controllerBackupBusy ? "Working…" : "Restore from backup"}</button>
+                <button className="button button--primary" disabled={controllerBackupBusy || agentState !== "connected" || !clusterState?.configured || controllerBackupPassphrase.length < 12} onClick={() => void exportControllerBackup()}>{controllerBackupBusy ? "Working…" : "Export encrypted backup"}</button>
+                <button className="button button--secondary" disabled={controllerBackupBusy || agentState !== "connected" || clusterState?.configured || resourceSharingIsMember || controllerBackupPassphrase.length < 12} onClick={() => void restoreControllerBackup()}>{controllerBackupBusy ? "Working…" : "Restore from backup"}</button>
               </div>
               {controllerBackupError && <div className="pairing-error" role="alert">{controllerBackupError}</div>}
               {controllerBackupMessage && <div className="resource-inline-success" role="status">{controllerBackupMessage}</div>}
