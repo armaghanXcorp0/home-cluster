@@ -1429,9 +1429,9 @@ function App() {
                         {run.checkpoint_sha256 && <small>Verified checkpoint {run.checkpoint_sha256.slice(0, 20)}…</small>}
                         {typeof run.last_loss === "number" && <small>Last loss {run.last_loss.toFixed(5)} · gradient norm {Number(run.last_gradient_norm || 0).toFixed(5)}</small>}
                         {run.last_error && <small className="resource-inline-error">{run.last_error}</small>}
-                        {run.target_steps > 0 && run.status !== "completed" && run.status !== "failed" && (
+                        {run.target_steps > 0 && run.status !== "completed" && (
                           <div className="workload-action-row">
-                            <button className="button button--secondary device-action-button" disabled={workloadBusy} onClick={() => void controlTinyLMTrainingRun(run.run_id, run.paused ? "resume" : "pause")}>{run.paused ? "Resume training" : "Pause after current step"}</button>
+                            <button className="button button--secondary device-action-button" disabled={workloadBusy} onClick={() => void controlTinyLMTrainingRun(run.run_id, run.status === "failed" || run.paused ? "resume" : "pause")}>{run.status === "failed" ? "Retry failed step" : run.paused ? "Resume training" : "Pause after current step"}</button>
                           </div>
                         )}
                       </div>
