@@ -106,6 +106,10 @@ func runWorkerLoop(ctx context.Context, controllerAuthority func() (*pairing.Aut
 		workerCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		var err error
 		if authority, authorityErr := controllerAuthority(); authorityErr == nil {
+			if advanceErr := authority.AdvanceAutoTrainingRuns(); advanceErr != nil && ctx.Err() == nil && time.Since(lastLogged) >= 30*time.Second {
+				fmt.Fprintf(os.Stderr, "HomeCluster trainer: %v\\n", advanceErr)
+				lastLogged = time.Now()
+			}
 			err = pairtransport.RunControllerWorkerOnce(workerCtx, authority)
 		} else {
 			err = pairtransport.RunWorkerOnce(workerCtx)
