@@ -118,10 +118,9 @@ try:
                         "execution_tested": tested,
                         "execution_error": error,
                     })
-                    if index == 0:
-                        r["cuda_execution_tested"] = tested
-                        if error:
-                            r["cuda_execution_error"] = error
+                    r["cuda_execution_tested"] = bool(r["cuda_execution_tested"] or tested)
+                    if error and not r.get("cuda_execution_error"):
+                        r["cuda_execution_error"] = error
                 except Exception:
                     continue
     except Exception:
@@ -162,10 +161,9 @@ try:
                 "execution_tested": tested,
                 "execution_error": error,
             })
-            if index == 0:
-                r["directml_execution_tested"] = tested
-                if error:
-                    r["directml_execution_error"] = error
+            r["directml_execution_tested"] = bool(r["directml_execution_tested"] or tested)
+            if error and not r.get("directml_execution_error"):
+                r["directml_execution_error"] = error
     except Exception as exc:
         r["directml_execution_error"] = (type(exc).__name__ + ": " + str(exc))[:300]
 except Exception:
