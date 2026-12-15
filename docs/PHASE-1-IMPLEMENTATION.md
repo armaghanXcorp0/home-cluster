@@ -1,7 +1,9 @@
 # Phase 1 Implementation Status
 
-**Branch:** feat/phase-1-desktop-foundation  
+**Historical baseline:** feat/phase-1-desktop-foundation  
 **Milestone:** Local cluster creation and multi-computer LAN enrollment.
+
+> This file records the original Phase 1 foundation, not the complete current product status. Later CPU workload, artifact transfer, TinyByteLM training, controller backup/restore and local Transformer/GPU qualification milestones are tracked in [IMPLEMENTATION-STATUS-AND-ACCEPTANCE.md](IMPLEMENTATION-STATUS-AND-ACCEPTANCE.md).
 
 ## Implemented source
 
@@ -39,9 +41,9 @@
 
 ## Automated verification
 
-The last completed CI verification of the previous foundation branch was run 48110287534 on 8 December 2026. All five Linux/Windows agent, frontend and installer jobs succeeded. The audit-fix baseline revision 427652bd0e829e63d2890292eb3e7b09f9466c8c passed its desktop frontend, Go agent, Windows ACL, Linux DEB and Windows MSI jobs. The new GPU-inventory revision must pass its own CI run before it is called build-verified.
+The local GPU/Transformer qualification milestone was delivered in PR [#7](https://github.com/armaghanXcorp0/home-cluster/pull/7), merged on 15 December 2026 after its pull-request CI run [#775](https://github.com/armaghanXcorp0/home-cluster/actions/runs/49561293472) passed. That workflow included Go agent tests, Windows ACL tests, frontend checks, Linux DEB, Windows MSI and a CPU-only PyTorch Transformer optimizer-step smoke test. The run validates the PR's software and packaging checks; it does not certify physical GPUs or cross-computer behavior.
 
-The earlier installer baseline [48089197591](https://github.com/armaghanXcorp0/home-cluster/actions/runs/48089197591) passed Go tests, Windows ACL tests, frontend build, Linux DEB packaging and Windows MSI packaging. That build preceded resource telemetry and member sharing, so it does not verify the current source revision.
+Older run IDs below are historical evidence for the initial foundation only. Consult the current workflow attached to the latest commit before describing a build as verified.
 
 ## Physical acceptance required
 
@@ -62,7 +64,9 @@ The earlier installer baseline [48089197591](https://github.com/armaghanXcorp0/h
 - [ ] Where NVIDIA tooling is installed, compare driver version and VRAM with nvidia-smi.
 - [ ] Verify opt-in/opt-out, periodic report freshness, controller display and revocation with two real devices.
 
-## Not included in Phase 1
+### Not included in the original Phase 1 scope
+
+The following items were outside the original foundation milestone; later milestones have since implemented some of them. Use the consolidated status document for current state.
 
 - [ ] General authenticated peer-to-peer RPC for arbitrary resources/storage.
 - [ ] Cluster-wide resource aggregation into one combined total.
