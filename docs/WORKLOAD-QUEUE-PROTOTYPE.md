@@ -83,7 +83,7 @@ For a single manual global step, use **Queue one step** instead. Repeating that 
 
 A missing training-run record can also be reconstructed manually from a verified checkpoint while the controller authority and local artifact store are still available. In **Artifacts**, copy the full SHA-256 of a completed checkpoint. In **Workloads**, enter the original run ID, paste that digest into **Restore checkpoint SHA-256**, provide the exact original training text, and select **Restore checkpoint**. The agent verifies the artifact and checkpoint envelopes, run ID, dataset digest, tokenizer fingerprint, model digest, runner version, data cursor and optimizer configuration before restoring the committed model and next-step counter. It will not overwrite an existing run or accept different training text. After restore, queue the next step as usual.
 
-This is a per-run recovery path, not a replacement for the controller authority key/state backup: it does not recreate pairing membership, certificates, compute policies or the full workload queue after total loss of the authority state. Full-controller recovery and physical restore qualification remain open.
+This per-run recovery path does not recreate pairing membership, certificates, compute policies or the full workload queue. Full controller control-plane backup/restore is implemented separately through the password-encrypted `.hcbak` workflow. The backup must be available and large artifact bytes must be re-synced from an approved member; fresh-install restore and re-sync still require physical acceptance.
 
 An in-flight run and task batch are stored in the controller authority state. Worker leases recover abandoned assignments. A failed or cancelled rank fails the whole global step without advancing the model; the same run can be submitted again to retry that step. The desktop shows the committed step count, configured target, pause/running/completed state, last loss, model digest and latest checkpoint digest.
 
@@ -93,7 +93,7 @@ An in-flight run and task batch are stored in the controller authority state. Wo
 - Input: raw UTF-8 bytes, maximum 16,384 bytes per training request.
 - Parallelism: one data-parallel rank per participating computer; each node further uses its own configured local CPU worker count.
 - Synchronization: gradients travel as bounded task JSON inside the existing mTLS connection. The controller recomputes each result against the immutable model/data shard, aggregates all ranks and advances a single global model version.
-- Checkpointing: every committed step writes a versioned, SHA-256-verified checkpoint artifact and persists the run state. Controller authority-state restart restores the run and queue; restoring a run from a checkpoint after losing/corrupting the authority state is not yet implemented.
+- Checkpointing: every committed step writes a versioned, SHA-256-verified checkpoint artifact and persists the run state. Controller authority-state restart restores the run and queue. A missing run record can be manually reconstructed from a verified checkpoint with the original controller authority key, local artifact store and exact original training text; full control-plane recovery uses the encrypted `.hcbak` backup.
 - This is a training/protocol proof, not a Transformer, useful language generator or production LLM.
 
 ## Exact limitations
