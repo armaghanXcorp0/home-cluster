@@ -57,7 +57,7 @@ Passing these tests proves only the in-process reference math. It does not prove
 
 The trainingcore package also defines a bounded, versioned checkpoint envelope. EncodeCheckpoint and DecodeCheckpoint validate the model digest, dataset and tokenizer digests, runner version, committed step, rank count, data cursor and SGD settings. The payload has its own SHA-256 and unknown JSON fields are rejected.
 
-SaveCheckpointArtifact and LoadCheckpointArtifact connect the codec to the existing verified artifact store. The controller now writes a cluster-visible, content-addressed checkpoint after every committed global step and stores its digest with the durable training-run state. On controller restart, the authority state restores run records and queued/in-flight task records; expired worker leases are requeued or failed under the existing retry policy. Restoring a run from an artifact after the authority-state file is lost or corrupted remains future work.
+SaveCheckpointArtifact and LoadCheckpointArtifact connect the codec to the existing verified artifact store. The controller now writes a cluster-visible, content-addressed checkpoint after every committed global step and stores its digest with the durable training-run state. On controller restart, the authority state restores run records and queued/in-flight task records; expired worker leases are requeued or failed under the existing retry policy. A missing run record can also be manually reconstructed from a verified checkpoint artifact when the original controller authority key, local artifact store and exact original training text are available. The checkpoint does not recreate a lost controller identity, membership database or pairing state. The encrypted .hcbak backup separately covers the controller control plane, but large artifact bytes must be re-synced.
 
 ## Gradient wire format
 
@@ -70,9 +70,10 @@ The HCG1 codec is a format prototype and is not the current transport encoding. 
 1. Add a fixed, versioned training runner; never accept arbitrary uploaded scripts.
 2. Add immutable run specifications pinned to dataset, tokenizer, model and runner digests.
 3. Replace the current bounded JSON gradient result with the HCG1 binary codec when measured transport savings justify the extra format/versioning complexity.
-4. Add unattended multi-step/epoch orchestration, cancellation and an explicit pause/resume UI around the existing one-step coordinator.
-5. Add checkpoint-based fallback restoration when the authority-state file is missing or corrupt.
-6. Qualify two physical nodes on Pop!_OS/Windows against this reference within a documented numeric tolerance before enabling any GPU or model/tensor parallel mode.
+4. Add semantic document metadata, deterministic train/validation splitting and a pinned subword tokenizer; the current corpus is still UTF-8 bytes with blank-line document boundaries.
+5. Implement a fixed versioned distributed PyTorch/Transformer runner over the mTLS relay, with immutable run manifests and controller-verified tensor contributions.
+6. Add a GPU worker executor and compatibility-aware scheduling only after the CPU runner is correct on multiple physical nodes. Model/tensor parallelism remains a separate feature requiring real parameter/layer sharding.
+7. Qualify the existing TinyByteLM CPU workflow on physical Pop!_OS/Windows nodes with a documented numeric tolerance before enabling any distributed GPU or model/tensor parallel mode.
 
 ## Hardware note
 
