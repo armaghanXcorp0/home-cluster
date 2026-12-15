@@ -69,6 +69,6 @@ Selecting **Revoke access** invalidates the member in the controller's persisten
 
 ## Current scope
 
-This milestone establishes discovery, invitation, secure membership, owner approval, heartbeat/last-seen and revocation. It does not yet provide distributed CPU/GPU pooling, remote shell, general peer-to-peer RPC, shared storage, workload execution, or scheduling.
+This guide covers only discovery, invitation, secure membership, owner approval, heartbeat/last-seen and revocation. Later milestones add bounded authenticated CPU workloads and content-addressed artifact transfer; they do not create pooled physical CPU/RAM, a remote shell or a shared filesystem. GPU/Transformer execution remains a local diagnostic until a separate distributed runner and scheduler are implemented.
 
 Physical two-computer acceptance tests are still required before the LAN pairing flow can be described as production-ready.
