@@ -134,3 +134,21 @@ func TestFixedTransformerCPUTrainingBenchmark(t *testing.T) {
 		t.Fatalf("fixed CPU Transformer benchmark returned incomplete result: %+v", result)
 	}
 }
+
+
+func TestDecodeBenchmarkReportRequiresExactlyOneJSONObject(t *testing.T) {
+	valid := `{"status":"unavailable","steps":3,"note":"PyTorch is not installed"}`
+	if _, err := decodeBenchmarkReport([]byte(valid)); err != nil {
+		t.Fatalf("valid benchmark response rejected: %v", err)
+	}
+	for _, raw := range []string{
+		`{"status":"passed","steps":3} {}`,
+		`{"status":"unavailable","steps":3} trailing`,
+		`{"status":"unavailable","steps":3,"unexpected":true}`,
+		`not-json`,
+	} {
+		if _, err := decodeBenchmarkReport([]byte(raw)); err == nil {
+			t.Fatalf("invalid or trailing benchmark response accepted: %s", raw)
+		}
+	}
+}
