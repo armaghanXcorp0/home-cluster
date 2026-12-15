@@ -278,6 +278,7 @@ fn valid_artifact_path(path: &str) -> bool {
 fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
     let allowed = path == "/v1/compute/policy"
         || path == "/v1/training/runtime"
+        || path == "/v1/training/benchmark"
         || path == "/v1/training/steps"
         || path == "/v1/training/runs"
         || path == "/v1/training/restore"
@@ -296,6 +297,8 @@ fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<V
     }
     let timeout = if path == "/v1/training/runtime" {
         Duration::from_secs(25)
+    } else if path == "/v1/training/benchmark" {
+        Duration::from_secs(50)
     } else if path.contains("/publish") || path.contains("/sync") || path.contains("/complete") {
         Duration::from_secs(20 * 60)
     } else {
@@ -678,6 +681,22 @@ async fn restore_controller_backup(app: AppHandle, passphrase: String) -> Result
 #[tauri::command]
 fn get_training_runtime() -> Result<Value, String> {
     workload_request(Method::GET, "/v1/training/runtime", None)
+}
+
+#[tauri::command]
+fn run_transformer_benchmark(backend: String, steps: usize) -> Result<Value, String> {
+    let normalized = backend.trim().to_ascii_lowercase();
+    if normalized != "auto" && normalized != "cpu" && normalized != "gpu" {
+        return Err("Benchmark backend must be auto, cpu or gpu.".to_string());
+    }
+    if steps == 0 || steps > 20 {
+        return Err("Choose between 1 and 20 Transformer benchmark steps.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        "/v1/training/benchmark",
+        Some(serde_json::json!({ "backend": normalized, "steps": steps })),
+    )
 }
 
 #[tauri::command]
@@ -1147,6 +1166,7 @@ fn main() {
             set_resource_sharing_enabled,
             get_compute_policy,
             get_training_runtime,
+            run_transformer_benchmark,
             set_compute_policy,
             list_workload_tasks,
             create_matrix_workload,
