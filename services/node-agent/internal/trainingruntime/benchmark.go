@@ -330,7 +330,7 @@ func Benchmark(ctx context.Context, backend string, steps int) (BenchmarkResult,
 	return BenchmarkResult{}, lastErr
 }
 
-func validateBenchmarkRequest(backend string, steps int) error {
+func ValidateBenchmarkRequest(backend string, steps int) error {
 	backend = strings.ToLower(strings.TrimSpace(backend))
 	if backend != "auto" && backend != "cpu" && backend != "gpu" {
 		return errors.New("benchmark backend must be auto, cpu or gpu")
