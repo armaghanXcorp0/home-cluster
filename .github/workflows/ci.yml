@@ -9,6 +9,13 @@ on:
 permissions:
   contents: read
 
+# Keep only the newest validation run for each branch/PR ref. The feature
+# branch has frequent small commits while being developed; older queued runs
+# should not starve validation of the latest commit.
+concurrency:
+  group: homecluster-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   dependency-locks:
     name: Generate and commit dependency lockfiles

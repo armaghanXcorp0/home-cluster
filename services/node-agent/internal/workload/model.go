@@ -20,6 +20,7 @@ import (
 
 const (
 	KindMatrixMultiply = "matrix-multiply"
+	KindTinyByteLMGradient = "tiny-byte-lm-gradient"
 	MatrixShardRows = 8
 
 	StatusQueued          = "queued"
@@ -29,8 +30,8 @@ const (
 	StatusCancelled       = "cancelled"
 	StatusCancelRequested = "cancel_requested"
 
-	MaxPayloadBytes = 16 << 10
-	MaxResultBytes  = 64 << 10
+	MaxPayloadBytes = 512 << 10
+	MaxResultBytes  = 512 << 10
 	MaxMatrixSize   = 128
 	MaxTaskHistory  = 512
 	MaxAttempts     = 3
@@ -72,6 +73,8 @@ type Task struct {
 	UpdatedAtUTC     time.Time       `json:"updated_at_utc"`
 	AssignedDeviceID string          `json:"assigned_device_id,omitempty"`
 	AssignedController bool          `json:"assigned_controller,omitempty"`
+	CompletedDeviceID string          `json:"completed_device_id,omitempty"`
+	CompletedController bool          `json:"completed_controller,omitempty"`
 	LeaseExpiresAt   time.Time       `json:"lease_expires_at_utc,omitempty"`
 	Attempts         int             `json:"attempts"`
 	Result           json.RawMessage `json:"result,omitempty"`
@@ -185,6 +188,8 @@ func ValidatePayload(kind string, payload json.RawMessage) error {
 		return errors.New("workload payload is empty or exceeds the size limit")
 	}
 	switch kind {
+	case KindTinyByteLMGradient:
+		return validateTinyByteLMGradientPayload(payload)
 	case KindMatrixMultiply:
 		var input MatrixMultiplyPayload
 		decoder := json.NewDecoder(bytes.NewReader(payload))
@@ -211,10 +216,18 @@ func ValidatePayload(kind string, payload json.RawMessage) error {
 }
 
 func EstimatedMemoryBytes(task Task) (uint64, error) {
+	return EstimatedMemoryBytesForWorkers(task, 1)
+}
+
+// EstimatedMemoryBytesForWorkers includes per-thread gradient buffers when
+// a node allocates multiple CPU workers to one local training rank.
+func EstimatedMemoryBytesForWorkers(task Task, workers int) (uint64, error) {
 	if err := ValidatePayload(task.Kind, task.Payload); err != nil {
 		return 0, err
 	}
 	switch task.Kind {
+	case KindTinyByteLMGradient:
+		return estimateTinyByteLMGradientMemory(task.Payload, workers)
 	case KindMatrixMultiply:
 		var input MatrixMultiplyPayload
 		if err := json.Unmarshal(task.Payload, &input); err != nil {
@@ -225,7 +238,6 @@ func EstimatedMemoryBytes(task Task) (uint64, error) {
 			return 0, err
 		}
 		cells := uint64(end-start) * uint64(input.Size)
-		// Account for the shard output and bounded Go runtime overhead.
 		return cells*8 + (8 << 20), nil
 	default:
 		return 0, errors.New("unsupported workload kind")
@@ -263,7 +275,7 @@ func Execute(ctx context.Context, task Task, policy Policy) (json.RawMessage, er
 	if policy.CPUWorkers < 1 || policy.CPUWorkers > 64 {
 		return nil, errors.New("CPU worker limit is invalid")
 	}
-	requiredMemory, err := EstimatedMemoryBytes(task)
+	requiredMemory, err := EstimatedMemoryBytesForWorkers(task, policy.CPUWorkers)
 	if err != nil {
 		return nil, err
 	}
@@ -271,6 +283,8 @@ func Execute(ctx context.Context, task Task, policy Policy) (json.RawMessage, er
 		return nil, fmt.Errorf("task needs %d bytes but this computer allows %d bytes", requiredMemory, policy.MemoryLimitBytes)
 	}
 	switch task.Kind {
+	case KindTinyByteLMGradient:
+		return executeTinyByteLMGradient(ctx, task.Payload, policy.CPUWorkers)
 	case KindMatrixMultiply:
 		return executeMatrixMultiply(ctx, task.Payload, policy.CPUWorkers)
 	default:
@@ -361,6 +375,9 @@ func VerifyResult(task Task, raw json.RawMessage) error {
 	}
 	if err := ValidatePayload(task.Kind, task.Payload); err != nil {
 		return err
+	}
+	if task.Kind == KindTinyByteLMGradient {
+		return verifyTinyByteLMGradient(task.Payload, raw)
 	}
 	if task.Kind != KindMatrixMultiply {
 		return errors.New("no verifier is available for this workload kind")

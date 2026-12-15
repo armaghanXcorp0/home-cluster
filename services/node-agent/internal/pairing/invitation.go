@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
 
@@ -127,6 +128,7 @@ type persistedState struct {
 	WorkloadTasks map[string]workload.Task `json:"workload_tasks,omitempty"`
 	ComputePolicies map[string]workload.Policy `json:"compute_policies,omitempty"`
 	ControllerComputePolicy *workload.Policy `json:"controller_compute_policy,omitempty"`
+	TrainingRuns map[string]TrainingRun `json:"training_runs,omitempty"`
 }
 
 type Authority struct {
@@ -146,6 +148,9 @@ type Authority struct {
 	computePolicies map[string]workload.Policy
 	controllerComputePolicy workload.Policy
 	controllerComputePolicySet bool
+	trainingRuns map[string]TrainingRun
+	checkpointSaver func(TrainingRun) (string, error)
+	controllerWorkerAvailable bool
 	statePath      string
 	now            func() time.Time
 }
@@ -178,6 +183,9 @@ func newAuthority(clusterID string, privateKey ed25519.PrivateKey) *Authority {
 		memberNames: make(map[string]string),
 		workloadTasks: make(map[string]workload.Task),
 		computePolicies: make(map[string]workload.Policy),
+		trainingRuns: make(map[string]TrainingRun),
+		checkpointSaver: saveTrainingRunCheckpoint,
+		controllerWorkerAvailable: false,
 		now:            time.Now,
 	}
 }
@@ -670,6 +678,36 @@ func (a *Authority) CreateMatrixBatch(size int, seed int64) ([]workload.Task, er
 	return tasks, nil
 }
 
+func (a *Authority) CreateTinyByteLMGradientBatch(runID string, step uint64, model trainingcore.Model, tokens []byte, worldSize int) ([]workload.Task, error) {
+	tasks, err := workload.NewTinyByteLMGradientBatch(runID, step, model, tokens, worldSize, a.now())
+	if err != nil { return nil, err }
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	active := 0
+	for _, item := range a.workloadTasks {
+		if item.Status == workload.StatusQueued || item.Status == workload.StatusRunning || item.Status == workload.StatusCancelRequested { active++ }
+	}
+	if active+len(tasks) > 256 { return nil, errors.New("the cluster workload queue does not have enough free slots for this training step") }
+	needed := len(a.workloadTasks)+len(tasks)-workload.MaxTaskHistory
+	pruned := make(map[string]workload.Task)
+	if needed > 0 {
+		terminal := make([]workload.Task,0,len(a.workloadTasks))
+		for _, item := range a.workloadTasks {
+			if item.Status == workload.StatusCompleted || item.Status == workload.StatusFailed || item.Status == workload.StatusCancelled { terminal=append(terminal,item) }
+		}
+		sort.Slice(terminal,func(i,j int)bool{return terminal[i].CreatedAtUTC.Before(terminal[j].CreatedAtUTC)})
+		if len(terminal)<needed { return nil,errors.New("workload history is full; cannot add training step") }
+		for _,item:=range terminal[:needed] { pruned[item.ID]=item; delete(a.workloadTasks,item.ID) }
+	}
+	for _,task:=range tasks { a.workloadTasks[task.ID]=task }
+	if err:=a.saveLocked(); err!=nil {
+		for _,task:=range tasks { delete(a.workloadTasks,task.ID) }
+		for id,old:=range pruned { a.workloadTasks[id]=old }
+		return nil,fmt.Errorf("persist tiny byte LM training step: %w",err)
+	}
+	return tasks,nil
+}
+
 func (a *Authority) ListWorkloadBatches() []workload.MatrixBatchSummary {
 	return workload.SummarizeMatrixBatches(a.ListWorkloadTasks())
 }
@@ -710,10 +748,35 @@ func (a *Authority) CancelWorkloadTask(taskID string) error {
 		return errors.New("a completed workload task cannot be cancelled")
 	}
 	previous := a.workloadTasks[taskID]
+	var batchSnapshot map[string]workload.Task
+	if task.Kind == workload.KindTinyByteLMGradient {
+		batchSnapshot = snapshotTrainingBatchTasks(a.workloadTasks,task.BatchID)
+	}
 	task.UpdatedAtUTC = a.now().UTC()
 	a.workloadTasks[taskID] = task
+	var trainingRunID string
+	var previousTrainingRun TrainingRun
+	var hadTrainingRun bool
+	for id, run := range a.trainingRuns {
+		if run.CurrentBatchID == task.BatchID {
+			trainingRunID, previousTrainingRun, hadTrainingRun = id, run, true
+			break
+		}
+	}
+	if task.Kind == workload.KindTinyByteLMGradient {
+		if err := a.commitTrainingBatchLocked(task.BatchID); err != nil {
+			restoreTrainingBatchTasks(a.workloadTasks,task.BatchID,batchSnapshot)
+			if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
+			return fmt.Errorf("update training run after cancellation: %w", err)
+		}
+	}
 	if err := a.saveLocked(); err != nil {
-		a.workloadTasks[taskID] = previous
+		if task.Kind == workload.KindTinyByteLMGradient {
+			restoreTrainingBatchTasks(a.workloadTasks,task.BatchID,batchSnapshot)
+		} else {
+			a.workloadTasks[taskID] = previous
+		}
+		if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
 		return fmt.Errorf("persist workload cancellation: %w", err)
 	}
 	return nil
@@ -777,6 +840,17 @@ func (a *Authority) claimWorkloadTask(deviceID string, isController bool, capaci
 			changed = true
 		}
 	}
+	for id, run := range a.trainingRuns {
+		if run.Status != trainingRunRunning { continue }
+		for _, item := range a.workloadTasks {
+			if item.BatchID != run.CurrentBatchID { continue }
+			if item.Status == workload.StatusFailed || item.Status == workload.StatusCancelled {
+				a.failTrainingBatchLocked(id,run.CurrentBatchID,item.Error)
+				changed = true
+				break
+			}
+		}
+	}
 	for _, item := range a.workloadTasks {
 		assignedToThisWorker := (isController && item.AssignedController) ||
 			(!isController && !item.AssignedController && item.AssignedDeviceID == deviceID)
@@ -805,7 +879,28 @@ func (a *Authority) claimWorkloadTask(deviceID string, isController bool, capaci
 		return queued[i].CreatedAtUTC.Before(queued[j].CreatedAtUTC)
 	})
 	for _, candidate := range queued {
-		requiredMemory, err := workload.EstimatedMemoryBytes(candidate)
+		if candidate.Kind == workload.KindTinyByteLMGradient {
+			alreadyContributed := false
+			for _, previousTask := range a.workloadTasks {
+				if previousTask.BatchID != candidate.BatchID || previousTask.Kind != workload.KindTinyByteLMGradient {
+					continue
+				}
+				completedHere := previousTask.Status == workload.StatusCompleted &&
+					((isController && previousTask.CompletedController) ||
+						(!isController && !previousTask.CompletedController && previousTask.CompletedDeviceID == deviceID))
+				runningHere := (previousTask.Status == workload.StatusRunning || previousTask.Status == workload.StatusCancelRequested) &&
+					((isController && previousTask.AssignedController) ||
+						(!isController && !previousTask.AssignedController && previousTask.AssignedDeviceID == deviceID))
+				if completedHere || runningHere {
+					alreadyContributed = true
+					break
+				}
+			}
+			if alreadyContributed {
+				continue
+			}
+		}
+		requiredMemory, err := workload.EstimatedMemoryBytesForWorkers(candidate, capacity.CPUWorkers)
 		if err != nil {
 			candidate.Status = workload.StatusFailed
 			candidate.Error = "stored workload payload failed validation"
@@ -894,16 +989,54 @@ func (a *Authority) completeWorkloadTask(deviceID string, isController bool, tas
 		}
 		task.Status = workload.StatusCompleted
 		task.Result = append(json.RawMessage(nil), completion.Result...)
+		task.CompletedDeviceID = deviceID
+		task.CompletedController = isController
 		task.Error = ""
 	}
 	previous := a.workloadTasks[taskID]
+	var batchSnapshot map[string]workload.Task
+	if task.Kind == workload.KindTinyByteLMGradient {
+		batchSnapshot = snapshotTrainingBatchTasks(a.workloadTasks,task.BatchID)
+	}
 	a.workloadTasks[taskID] = task
+	var trainingRunID string
+	var previousTrainingRun TrainingRun
+	var hadTrainingRun bool
+	for id, run := range a.trainingRuns {
+		if run.CurrentBatchID == task.BatchID {
+			trainingRunID, previousTrainingRun, hadTrainingRun = id, run, true
+			break
+		}
+	}
+	var newCheckpointSHA string
+	if task.Kind == workload.KindTinyByteLMGradient {
+		if err := a.commitTrainingBatchLocked(task.BatchID); err != nil {
+			restoreTrainingBatchTasks(a.workloadTasks,task.BatchID,batchSnapshot)
+			if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
+			return fmt.Errorf("commit distributed training step: %w", err)
+		}
+		if hadTrainingRun {
+			newCheckpointSHA = a.trainingRuns[trainingRunID].CheckpointSHA256
+		}
+	}
 	if !isController {
 		a.lastSeen[deviceID] = a.now().UTC()
 	}
 	if err := a.saveLocked(); err != nil {
-		a.workloadTasks[taskID] = previous
+		if task.Kind == workload.KindTinyByteLMGradient {
+			restoreTrainingBatchTasks(a.workloadTasks,task.BatchID,batchSnapshot)
+		} else {
+			a.workloadTasks[taskID] = previous
+		}
+		if hadTrainingRun { a.trainingRuns[trainingRunID] = previousTrainingRun }
+		if newCheckpointSHA != "" && newCheckpointSHA != previousTrainingRun.CheckpointSHA256 {
+			deleteTrainingRunCheckpoint(newCheckpointSHA)
+		}
 		return fmt.Errorf("persist workload completion: %w", err)
+	}
+	if hadTrainingRun && previousTrainingRun.CheckpointSHA256 != "" &&
+		previousTrainingRun.CheckpointSHA256 != newCheckpointSHA {
+		deleteTrainingRunCheckpoint(previousTrainingRun.CheckpointSHA256)
 	}
 	return nil
 }
@@ -1066,6 +1199,14 @@ func (a *Authority) saveLocked() error {
 	if a.controllerComputePolicySet {
 		copy := a.controllerComputePolicy
 		state.ControllerComputePolicy = &copy
+	}
+	state.TrainingRuns = make(map[string]TrainingRun, len(a.trainingRuns))
+	for id, run := range a.trainingRuns {
+		run.Tokens = append([]byte(nil), run.Tokens...)
+		run.Model.Embedding = append([]float64(nil), run.Model.Embedding...)
+		run.Model.OutputWeight = append([]float64(nil), run.Model.OutputWeight...)
+		run.Model.OutputBias = append([]float64(nil), run.Model.OutputBias...)
+		state.TrainingRuns[id] = run
 	}
 	raw, err := json.MarshalIndent(state, "", "  ")
 	if err != nil { return err }

@@ -163,6 +163,12 @@ func ComputePolicyState() (workload.Policy, bool, error) {
 }
 
 func SetComputePolicy(policy workload.Policy) error {
+	if policy.Enabled {
+		availability := workerprocess.Availability()
+		if !availability.Available {
+			return fmt.Errorf("compute sharing cannot be enabled because OS CPU/memory enforcement is unavailable: %s",availability.Note)
+		}
+	}
 	_, err := updateMemberStateFile(func(member *memberState) error {
 		if policy.Enabled && (policy.CPUWorkers < 1 || policy.CPUWorkers > 64 || policy.MemoryLimitBytes < workload.MinimumMemory) {
 			return errors.New("compute policy is outside the supported CPU or memory limits")
@@ -330,7 +336,7 @@ func RunWorkerOnce(ctx context.Context) error {
 	var claim struct {
 		Task *workload.Task `json:"task"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 32<<10)).Decode(&claim); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, workload.MaxPayloadBytes+(32<<10))).Decode(&claim); err != nil {
 		return errors.New("controller returned an invalid workload claim")
 	}
 	if claim.Task == nil {
@@ -374,7 +380,9 @@ func RunControllerWorkerOnce(ctx context.Context, authority *pairing.Authority) 
 	if !configured || !policy.Enabled {
 		return nil
 	}
-	if availability := workerprocess.Availability(); !availability.Available {
+	availability := workerprocess.Availability()
+	authority.SetControllerWorkerAvailability(availability.Available)
+	if !availability.Available {
 		return fmt.Errorf("controller worker is paused because OS resource enforcement is unavailable: %s", availability.Note)
 	}
 	snapshot, err := resources.Collect(ctx)

@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	maxWorkerRequestBytes  = 32 << 10
-	maxWorkerResponseBytes = 96 << 10
+	maxWorkerRequestBytes  = 1 << 20
+	maxWorkerResponseBytes = 1 << 20
 )
 
 type request struct {
@@ -61,7 +61,7 @@ func Execute(ctx context.Context, task workload.Task, policy workload.Policy) (j
 	if err := workload.ValidatePayload(task.Kind, task.Payload); err != nil {
 		return nil, err
 	}
-	estimated, err := workload.EstimatedMemoryBytes(task)
+	estimated, err := workload.EstimatedMemoryBytesForWorkers(task, policy.CPUWorkers)
 	if err != nil {
 		return nil, err
 	}

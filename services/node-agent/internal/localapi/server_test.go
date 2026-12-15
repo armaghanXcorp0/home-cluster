@@ -15,8 +15,10 @@ import (
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/artifactstore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/inventory"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairing"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/clusterstate"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 )
 
@@ -352,5 +354,309 @@ func TestLocalArtifactAPIStagesAndVerifiesRawChunks(t *testing.T) {
 	deleted := request(http.MethodPost, "/v1/artifacts/"+manifest.SHA256+"/delete", nil, true)
 	if deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete artifact status = %d, body=%s", deleted.Code, deleted.Body.String())
+	}
+}
+
+
+func TestTrainingRestoreAPIRequiresAuthenticatedLocalRequestAndRestoresRun(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("a", 64)
+	server, err := NewServer(token, "test", inventory.Collect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.clusterStore.Create("Checkpoint restore API test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.PairingAuthority(); err != nil {
+		t.Fatal(err)
+	}
+
+	tokens := []byte("the original dataset is required to restore a model")
+	model := trainingcore.NewModel(17)
+	modelSHA, err := trainingcore.ModelDigest(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	datasetDigest := sha256.Sum256(tokens)
+	tokenizerDigest := sha256.Sum256([]byte("homecluster-utf8-byte-tokenizer-v1"))
+	checkpoint := trainingcore.Checkpoint{
+		FormatVersion: trainingcore.CheckpointFormatVersion,
+		RunID: "api-restored-run",
+		CommittedStep: 2,
+		Model: model,
+		ModelSHA256: modelSHA,
+		DatasetSHA256: hex.EncodeToString(datasetDigest[:]),
+		TokenizerSHA256: hex.EncodeToString(tokenizerDigest[:]),
+		RunnerVersion: trainingcore.TinyByteLMRunnerVersion,
+		WorldSize: 1,
+		RandomSeed: 17,
+		DataCursor: 2 * uint64(len(tokens)-1),
+		Optimizer: trainingcore.OptimizerState{
+			Kind: "sgd",
+			LearningRate: 0.12,
+			MaxGradientNorm: 1.5,
+		},
+	}
+	store, err := artifactstore.NewForCurrentUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := trainingcore.SaveCheckpointArtifact(store, "local", "api-restore-test.hcc", artifactstore.VisibilityCluster, checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handler := server.http.Handler
+	makeRequest := func(body string, authorized bool) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/v1/training/restore", strings.NewReader(body))
+		request.RemoteAddr = "127.0.0.1:43210"
+		if authorized {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	unauthorized := makeRequest(`{"run_id":"api-restored-run","checkpoint_sha256":"`+manifest.SHA256+`","text":"the original dataset is required to restore a model"}`, false)
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized restore status = %d, want %d", unauthorized.Code, http.StatusUnauthorized)
+	}
+
+	restored := makeRequest(`{"run_id":"api-restored-run","checkpoint_sha256":"`+manifest.SHA256+`","text":"the original dataset is required to restore a model"}`, true)
+	if restored.Code != http.StatusOK {
+		t.Fatalf("restore status = %d, body=%s", restored.Code, restored.Body.String())
+	}
+	var summary pairing.TrainingRunSummary
+	if err := json.Unmarshal(restored.Body.Bytes(), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.RunID != "api-restored-run" || summary.CompletedSteps != 2 ||
+		summary.ModelSHA256 != modelSHA || summary.CheckpointSHA256 != manifest.SHA256 ||
+		summary.RandomSeed != 17 {
+		t.Fatalf("unexpected restored run summary: %+v", summary)
+	}
+
+	mismatch := makeRequest(`{"run_id":"other-run","checkpoint_sha256":"`+manifest.SHA256+`","text":"different dataset"}`, true)
+	if mismatch.Code != http.StatusConflict {
+		t.Fatalf("mismatched checkpoint restore status = %d, want %d; body=%s", mismatch.Code, http.StatusConflict, mismatch.Body.String())
+	}
+}
+
+func TestAutomaticTrainingAPIStartsAndControlsPersistentRun(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("b", 64)
+	server, err := NewServer(token, "test", inventory.Collect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.clusterStore.Create("Automatic training API test"); err != nil {
+		t.Fatal(err)
+	}
+	authority, err := server.PairingAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority.SetControllerWorkerAvailability(true)
+	if err := authority.SetControllerComputePolicy(workload.Policy{
+		Enabled: true, CPUWorkers: 1, MemoryLimitBytes: 64 << 20,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := server.http.Handler
+	request := func(method, path, body string, authorized bool) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:43210"
+		if authorized {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+
+	body := `{"run_id":"auto-api-run","seed":31,"world_size":1,"text":"automatic API training sample","target_steps":4}`
+	unauthorized := request(http.MethodPost, "/v1/training/start", body, false)
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized training start status = %d, want %d", unauthorized.Code, http.StatusUnauthorized)
+	}
+	started := request(http.MethodPost, "/v1/training/start", body, true)
+	if started.Code != http.StatusAccepted {
+		t.Fatalf("training start status = %d, body=%s", started.Code, started.Body.String())
+	}
+	var startResult struct {
+		Run pairing.TrainingRunSummary `json:"run"`
+		ShardCount int `json:"shard_count"`
+	}
+	if err := json.Unmarshal(started.Body.Bytes(), &startResult); err != nil {
+		t.Fatal(err)
+	}
+	if startResult.Run.RunID != "auto-api-run" || !startResult.Run.AutoRun ||
+		startResult.Run.TargetSteps != 4 || startResult.ShardCount != 1 {
+		t.Fatalf("unexpected automatic training start result: %+v", startResult)
+	}
+
+	paused := request(http.MethodPost, "/v1/training/control", `{"run_id":"auto-api-run","action":"pause"}`, true)
+	if paused.Code != http.StatusOK {
+		t.Fatalf("pause status = %d, body=%s", paused.Code, paused.Body.String())
+	}
+	var pausedRun pairing.TrainingRunSummary
+	if err := json.Unmarshal(paused.Body.Bytes(), &pausedRun); err != nil {
+		t.Fatal(err)
+	}
+	if !pausedRun.Paused || pausedRun.AutoRun || pausedRun.Status != "running" {
+		t.Fatalf("pause did not stop after the active step: %+v", pausedRun)
+	}
+
+	resumed := request(http.MethodPost, "/v1/training/control", `{"run_id":"auto-api-run","action":"resume"}`, true)
+	if resumed.Code != http.StatusOK {
+		t.Fatalf("resume status = %d, body=%s", resumed.Code, resumed.Body.String())
+	}
+	var resumedRun pairing.TrainingRunSummary
+	if err := json.Unmarshal(resumed.Body.Bytes(), &resumedRun); err != nil {
+		t.Fatal(err)
+	}
+	if resumedRun.Paused || !resumedRun.AutoRun || resumedRun.TargetSteps != 4 {
+		t.Fatalf("resume did not restore automatic scheduling: %+v", resumedRun)
+	}
+
+	invalidTarget := request(http.MethodPost, "/v1/training/start",
+		`{"run_id":"too-many-steps","seed":1,"world_size":1,"text":"sample text","target_steps":10001}`, true)
+	if invalidTarget.Code != http.StatusBadRequest {
+		t.Fatalf("out-of-range target status = %d, want %d", invalidTarget.Code, http.StatusBadRequest)
+	}
+}
+
+func TestTrainingRuntimeAPIRejectsWrongMethod(t *testing.T) {
+	token := strings.Repeat("f", 64)
+	server, err := NewServer(token, "test", inventory.Collect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.authenticated(http.HandlerFunc(server.handleTrainingRuntime))
+	request := httptest.NewRequest(http.MethodPost, "/v1/training/runtime", nil)
+	request.RemoteAddr = "127.0.0.1:12345"
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("training runtime wrong-method status = %d, want %d", response.Code, http.StatusMethodNotAllowed)
+	}
+}
+
+
+func TestControllerRecoveryBackupExportAndRestoreThroughLocalAPI(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("a", 64)
+	server, err := NewServer(token, "backup-test", inventory.Collect)
+	if err != nil { t.Fatal(err) }
+	cluster, err := server.clusterStore.Create("Recovery API Test")
+	if err != nil { t.Fatal(err) }
+	authority, err := server.PairingAuthority()
+	if err != nil { t.Fatal(err) }
+	policy := workload.Policy{Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 256 << 20}
+	if err := authority.SetControllerComputePolicy(policy); err != nil { t.Fatal(err) }
+
+	request := func(target *Server, method, path string, body []byte, password string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:50000"
+		req.Header.Set("Authorization", "Bearer "+token)
+		if password != "" { req.Header.Set("X-HomeCluster-Backup-Passphrase", password) }
+		recorder := httptest.NewRecorder()
+		target.http.Handler.ServeHTTP(recorder, req)
+		return recorder
+	}
+
+	password := "correct-horse-battery-staple"
+	exportBody := []byte(`{"passphrase":"correct-horse-battery-staple"}`)
+	exported := request(server, http.MethodPost, "/v1/backup/export", exportBody, "")
+	if exported.Code != http.StatusOK || len(exported.Body.Bytes()) == 0 {
+		t.Fatalf("backup export status=%d body=%s", exported.Code, exported.Body.String())
+	}
+
+	freshRoot := t.TempDir()
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("APPDATA", freshRoot)
+	case "darwin":
+		t.Setenv("HOME", freshRoot)
+	default:
+		t.Setenv("XDG_CONFIG_HOME", freshRoot)
+	}
+	freshServer, err := NewServer(token, "backup-restore-test", inventory.Collect)
+	if err != nil { t.Fatal(err) }
+	wrongPassword := request(freshServer, http.MethodPost, "/v1/backup/restore", exported.Body.Bytes(), "incorrect-password-here")
+	if wrongPassword.Code != http.StatusBadRequest {
+		t.Fatalf("wrong-password restore status=%d body=%s", wrongPassword.Code, wrongPassword.Body.String())
+	}
+	if _, err := freshServer.clusterStore.Load(); err == nil {
+		t.Fatal("failed restore left a partially configured cluster")
+	}
+
+	restored := request(freshServer, http.MethodPost, "/v1/backup/restore", exported.Body.Bytes(), password)
+	if restored.Code != http.StatusOK || !strings.Contains(restored.Body.String(), `"restored":true`) {
+		t.Fatalf("restore status=%d body=%s", restored.Code, restored.Body.String())
+	}
+	loadedCluster, err := freshServer.clusterStore.Load()
+	if err != nil { t.Fatal(err) }
+	if loadedCluster.ID != cluster.ID || loadedCluster.ControllerID != cluster.ControllerID {
+		t.Fatalf("restored controller identity changed: %+v vs %+v", loadedCluster, cluster)
+	}
+	restoredAuthority, err := freshServer.PairingAuthority()
+	if err != nil { t.Fatal(err) }
+	restoredPolicy, configured := restoredAuthority.ControllerComputePolicyState()
+	if !configured || !restoredPolicy.Enabled || restoredPolicy.CPUWorkers != 2 {
+		t.Fatalf("restored controller state lost compute policy: %+v configured=%v", restoredPolicy, configured)
+	}
+	overwrite := request(freshServer, http.MethodPost, "/v1/backup/restore", exported.Body.Bytes(), password)
+	if overwrite.Code != http.StatusConflict {
+		t.Fatalf("restore must not overwrite an existing cluster: status=%d body=%s", overwrite.Code, overwrite.Body.String())
+	}
+}
+
+
+func TestAutomaticTrainingAPIKeepsDocumentBoundariesInWorkerShards(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("c", 64)
+	server, err := NewServer(token, "document-boundary-test", inventory.Collect)
+	if err != nil { t.Fatal(err) }
+	if _, err := server.clusterStore.Create("Document Boundary Test"); err != nil { t.Fatal(err) }
+	authority, err := server.PairingAuthority()
+	if err != nil { t.Fatal(err) }
+	authority.SetControllerWorkerAvailability(true)
+	if err := authority.SetControllerComputePolicy(workload.Policy{
+		Enabled: true, CPUWorkers: 2, MemoryLimitBytes: 128 << 20,
+	}); err != nil { t.Fatal(err) }
+	request := httptest.NewRequest(http.MethodPost, "/v1/training/start", strings.NewReader(
+		`{"run_id":"document-run","seed":9,"world_size":1,"text":"first document alpha\n\nsecond document omega","target_steps":1}`,
+	))
+	request.RemoteAddr = "127.0.0.1:50000"
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.http.Handler.ServeHTTP(response, request)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("document training start status=%d body=%s", response.Code, response.Body.String())
+	}
+	var result struct {
+		Tasks []workload.Task `json:"tasks"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil { t.Fatal(err) }
+	if len(result.Tasks) != 1 { t.Fatalf("got %d worker tasks, want 1 available controller rank", len(result.Tasks)) }
+	for _, task := range result.Tasks {
+		var payload workload.TinyByteLMGradientPayload
+		if err := json.Unmarshal(task.Payload, &payload); err != nil { t.Fatal(err) }
+		if len(payload.Pairs) == 0 || len(payload.Pairs)%2 != 0 {
+			t.Fatalf("worker rank %d did not receive packed byte pairs", payload.Rank)
+		}
+		for index:=0; index<len(payload.Pairs); index++ {
+			if payload.Pairs[index] == trainingcore.DocumentBoundaryByte {
+				t.Fatalf("document boundary marker leaked into rank %d payload", payload.Rank)
+			}
+		}
 	}
 }

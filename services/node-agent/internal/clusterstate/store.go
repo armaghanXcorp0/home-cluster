@@ -228,3 +228,70 @@ func verifyPrivateFile(path string) error {
 	}
 	return securefile.CheckPrivateFile(path, info)
 }
+
+
+// Restore installs a previously validated controller identity only on a clean
+// computer. It creates protected metadata, signing key and authority-state
+// files, removing partial files if any write fails.
+func (s *Store) Restore(cluster Cluster, privateKey, authorityState []byte) error {
+	if cluster.ID == "" || len(cluster.ID) > 128 ||
+		len([]byte(cluster.Name)) < 3 || len([]byte(cluster.Name)) > 32 ||
+		cluster.ControllerID == "" || len(cluster.ControllerID) > 128 ||
+		cluster.CreatedAtUTC.IsZero() {
+		return errors.New("recovery cluster metadata is incomplete or invalid")
+	}
+	if len(privateKey) != ed25519.PrivateKeySize {
+		return errors.New("recovery authority key has an invalid length")
+	}
+	if len(authorityState) == 0 || len(authorityState) > 128<<20 {
+		return errors.New("recovery authority state is empty or exceeds the size limit")
+	}
+	lockPath := filepath.Join(s.directory, ".cluster-create.lock")
+	lock, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return errors.New("another cluster setup or recovery operation is already running")
+		}
+		return fmt.Errorf("lock controller recovery: %w", err)
+	}
+	_ = lock.Close()
+	defer os.Remove(lockPath)
+
+	metadataPath := filepath.Join(s.directory, metadataFileName)
+	keyPath := s.AuthorityKeyPath()
+	statePath := keyPath + ".state.json"
+	for _, path := range []string{metadataPath, keyPath, statePath} {
+		if _, err := os.Lstat(path); err == nil {
+			return errors.New("controller recovery requires a clean computer with no existing cluster or authority files")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect controller recovery destination: %w", err)
+		}
+	}
+	metadata, err := json.MarshalIndent(cluster, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode recovered cluster metadata: %w", err)
+	}
+	if err := writeExclusive(keyPath, privateKey, 0o600); err != nil {
+		return fmt.Errorf("write recovered controller key: %w", err)
+	}
+	cleanup := func() {
+		_ = os.Remove(metadataPath)
+		_ = os.Remove(keyPath)
+		_ = os.Remove(statePath)
+	}
+	if err := writeExclusive(metadataPath, metadata, 0o600); err != nil {
+		cleanup()
+		return fmt.Errorf("write recovered cluster metadata: %w", err)
+	}
+	if err := writeExclusive(statePath, authorityState, 0o600); err != nil {
+		cleanup()
+		return fmt.Errorf("write recovered controller authority state: %w", err)
+	}
+	for _, path := range []string{metadataPath, keyPath, statePath} {
+		if err := verifyPrivateFile(path); err != nil {
+			cleanup()
+			return fmt.Errorf("verify recovered private file %s: %w", filepath.Base(path), err)
+		}
+	}
+	return nil
+}

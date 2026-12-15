@@ -25,6 +25,8 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/pairtransport"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/storage"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingruntime"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workerprocess"
 )
@@ -32,6 +34,7 @@ import (
 const (
 	ListenAddress = "127.0.0.1:38291"
 	Protocol      = "homecluster.local.v1"
+	trainingRestoreRequestMaxBytes = 128 << 10
 )
 
 type Health struct {
@@ -85,10 +88,18 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/resources", server.handleResources)
 	mux.HandleFunc("/v1/resources/sharing", server.handleResourceSharing)
 	mux.HandleFunc("/v1/compute/policy", server.handleComputePolicy)
+	mux.HandleFunc("/v1/training/runtime", server.handleTrainingRuntime)
+	mux.HandleFunc("/v1/training/steps", server.handleTrainingStep)
+	mux.HandleFunc("/v1/training/runs", server.handleTrainingRuns)
+	mux.HandleFunc("/v1/training/restore", server.handleTrainingRestore)
+	mux.HandleFunc("/v1/training/start", server.handleTrainingStart)
+	mux.HandleFunc("/v1/training/control", server.handleTrainingControl)
 	mux.HandleFunc("/v1/tasks", server.handleTasks)
 	mux.HandleFunc("/v1/tasks/", server.handleTask)
 	mux.HandleFunc("/v1/storage/shares", server.handleStorageShares)
 	mux.HandleFunc("/v1/storage/shares/", server.handleStorageShare)
+	mux.HandleFunc("/v1/backup/export", server.handleControllerBackupExport)
+	mux.HandleFunc("/v1/backup/restore", server.handleControllerBackupRestore)
 	mux.HandleFunc("/v1/artifacts", server.handleArtifacts)
 	mux.HandleFunc("/v1/artifacts/", server.handleArtifact)
 	mux.HandleFunc("/v1/cluster", server.handleCluster)
@@ -514,6 +525,189 @@ func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 }
 
 
+func (s *Server) handleTrainingRuntime(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 21*time.Second)
+	defer cancel()
+	writeJSON(w, trainingruntime.Probe(ctx))
+}
+
+func (s *Server) handleTrainingStep(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { w.Header().Set("Allow", http.MethodPost); http.Error(w,"method not allowed",http.StatusMethodNotAllowed); return }
+	authority, err := s.PairingAuthority()
+	if err != nil { http.Error(w,"create a cluster on this computer before starting training",http.StatusConflict); return }
+	policy, configured := authority.ControllerComputePolicyState()
+	if !configured || !policy.Enabled { http.Error(w,"enable compute sharing on the controller before starting training",http.StatusConflict); return }
+	r.Body = http.MaxBytesReader(w,r.Body,1<<20)
+	decoder:=json.NewDecoder(r.Body); decoder.DisallowUnknownFields()
+	var request struct {
+		RunID string `json:"run_id"`
+		Seed int64 `json:"seed"`
+		WorldSize int `json:"world_size"`
+		Text string `json:"text"`
+	}
+	if err:=decoder.Decode(&request); err!=nil { http.Error(w,"invalid training step request",http.StatusBadRequest); return }
+	if err:=decoder.Decode(&struct{}{}); err!=io.EOF { http.Error(w,"training request must contain one JSON object",http.StatusBadRequest); return }
+	trainingInput := []byte(request.Text)
+	isLegacyRun := false
+	for _, existingRun := range authority.ListTrainingRuns() {
+		if existingRun.RunID == request.RunID {
+			isLegacyRun = existingRun.RunnerVersion == trainingcore.LegacyTinyByteLMRunnerVersion
+			break
+		}
+	}
+	if !isLegacyRun {
+		corpus, corpusErr := trainingcore.BuildDocumentCorpus(trainingInput)
+		if corpusErr != nil {
+			http.Error(w, corpusErr.Error(), http.StatusBadRequest)
+			return
+		}
+		trainingInput = corpus
+	}
+	run, tasks, err := authority.QueueTinyByteLMTrainingStep(request.RunID, request.Seed, trainingInput, request.WorldSize)
+	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+	w.WriteHeader(http.StatusAccepted)
+	writeJSON(w,map[string]any{"run":run,"batch_id":run.CurrentBatchID,"shard_count":len(tasks),"tasks":tasks})
+}
+
+func (s *Server) handleTrainingRestore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	authority, err := s.PairingAuthority()
+	if err != nil {
+		http.Error(w, "create a cluster on this computer before restoring training", http.StatusConflict)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, trainingRestoreRequestMaxBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request struct {
+		RunID string `json:"run_id"`
+		CheckpointSHA256 string `json:"checkpoint_sha256"`
+		Text string `json:"text"`
+	}
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid training checkpoint restore request", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "training restore request must contain one JSON object", http.StatusBadRequest)
+		return
+	}
+	summary, err := authority.RestoreTinyByteLMTrainingRunFromCheckpoint(request.RunID, request.CheckpointSHA256, []byte(request.Text))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, summary)
+}
+
+func (s *Server) handleTrainingStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	authority, err := s.PairingAuthority()
+	if err != nil {
+		http.Error(w, "create a cluster on this computer before starting training", http.StatusConflict)
+		return
+	}
+	policy, configured := authority.ControllerComputePolicyState()
+	if !configured || !policy.Enabled {
+		http.Error(w, "enable compute sharing on the controller before starting training", http.StatusConflict)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request struct {
+		RunID string `json:"run_id"`
+		Seed int64 `json:"seed"`
+		WorldSize int `json:"world_size"`
+		Text string `json:"text"`
+		TargetSteps uint64 `json:"target_steps"`
+	}
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid automatic training request", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "training request must contain one JSON object", http.StatusBadRequest)
+		return
+	}
+	corpus, err := trainingcore.BuildDocumentCorpus([]byte(request.Text))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	run, tasks, err := authority.StartTinyByteLMTrainingRun(request.RunID, request.Seed, corpus, request.WorldSize, request.TargetSteps)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+	writeJSON(w, map[string]any{"run": run, "batch_id": run.CurrentBatchID, "shard_count": len(tasks), "tasks": tasks})
+}
+
+func (s *Server) handleTrainingControl(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	authority, err := s.PairingAuthority()
+	if err != nil {
+		http.Error(w, "create a cluster on this computer before controlling training", http.StatusConflict)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request struct {
+		RunID string `json:"run_id"`
+		Action string `json:"action"`
+	}
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid training control request", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "training control request must contain one JSON object", http.StatusBadRequest)
+		return
+	}
+	var summary pairing.TrainingRunSummary
+	switch request.Action {
+	case "pause":
+		summary, err = authority.PauseTinyByteLMTrainingRun(request.RunID)
+	case "resume":
+		summary, err = authority.ResumeTinyByteLMTrainingRun(request.RunID)
+	default:
+		http.Error(w, "training action must be pause or resume", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, summary)
+}
+
+func (s *Server) handleTrainingRuns(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet { w.Header().Set("Allow",http.MethodGet); http.Error(w,"method not allowed",http.StatusMethodNotAllowed); return }
+	authority, err := s.PairingAuthority()
+	if err != nil { http.Error(w,"create a cluster on this computer before viewing training runs",http.StatusConflict); return }
+	writeJSON(w,map[string]any{"runs":authority.ListTrainingRuns(),"online_opted_in_workers":authority.TrainingWorkerCount()})
+}
+
 func (s *Server) handleComputePolicy(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -886,4 +1080,87 @@ func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+
+func (s *Server) handleControllerBackupExport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request struct {
+		Passphrase string `json:"passphrase"`
+	}
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid controller backup request", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "backup request must contain exactly one JSON object", http.StatusBadRequest)
+		return
+	}
+	cluster, err := s.clusterStore.Load()
+	if err != nil {
+		http.Error(w, "only a configured controller can create a controller backup", http.StatusConflict)
+		return
+	}
+	authority, err := s.PairingAuthority()
+	if err != nil {
+		http.Error(w, "controller authority is unavailable", http.StatusConflict)
+		return
+	}
+	backup, err := authority.ExportControllerBackup(cluster, request.Passphrase)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.homecluster.controller-backup+json")
+	w.Header().Set("Content-Disposition", `attachment; filename="homecluster-controller.hcbak"`)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(backup)))
+	_, _ = w.Write(backup)
+}
+
+func (s *Server) handleControllerBackupRestore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.ContentLength < 0 || r.ContentLength > pairing.MaxRecoveryBackupBytes {
+		http.Error(w, "controller backup requires a Content-Length within the supported size limit", http.StatusLengthRequired)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, pairing.MaxRecoveryBackupBytes)
+	encoded, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "could not read controller backup file", http.StatusBadRequest)
+		return
+	}
+	material, err := pairing.DecodeControllerBackup(encoded, r.Header.Get("X-HomeCluster-Backup-Passphrase"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if _, memberErr := pairtransport.LoadMembershipStatus(); memberErr == nil {
+		http.Error(w, "leave the currently joined cluster before restoring a controller identity on this computer", http.StatusConflict)
+		return
+	}
+	if err := s.clusterStore.Restore(material.Cluster, material.AuthorityPrivateKey, material.StateJSON); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	s.pairingMu.Lock()
+	s.pairing = nil
+	s.pairingID = ""
+	s.pairingMu.Unlock()
+	writeJSON(w, map[string]any{
+		"restored": true,
+		"cluster": material.Cluster,
+		"note": "Controller identity and authority state restored. Re-sync content-addressed artifacts from approved cluster members.",
+	})
 }

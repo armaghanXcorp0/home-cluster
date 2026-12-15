@@ -277,6 +277,12 @@ fn valid_artifact_path(path: &str) -> bool {
 
 fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
     let allowed = path == "/v1/compute/policy"
+        || path == "/v1/training/runtime"
+        || path == "/v1/training/steps"
+        || path == "/v1/training/runs"
+        || path == "/v1/training/restore"
+        || path == "/v1/training/start"
+        || path == "/v1/training/control"
         || path == "/v1/tasks"
         || path.strip_prefix("/v1/tasks/").map(|tail| {
             let parts: Vec<&str> = tail.split('/').collect();
@@ -288,7 +294,9 @@ fn workload_request(method: Method, path: &str, body: Option<Value>) -> Result<V
     if !allowed {
         return Err("Invalid local workload or artifact request path.".to_string());
     }
-    let timeout = if path.contains("/publish") || path.contains("/sync") || path.contains("/complete") {
+    let timeout = if path == "/v1/training/runtime" {
+        Duration::from_secs(25)
+    } else if path.contains("/publish") || path.contains("/sync") || path.contains("/complete") {
         Duration::from_secs(20 * 60)
     } else {
         Duration::from_secs(8)
@@ -566,6 +574,112 @@ fn delete_artifact(artifact_id: String) -> Result<Value, String> {
     )
 }
 
+
+
+fn validate_controller_backup_passphrase(passphrase: &str) -> Result<(), String> {
+    if !(12..=1024).contains(&passphrase.len())
+        || !passphrase.bytes().all(|byte| (33..=126).contains(&byte))
+    {
+        return Err("Use a password of 12–1,024 printable ASCII characters without spaces.".to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn export_controller_backup(app: AppHandle, passphrase: String) -> Result<Option<String>, String> {
+    validate_controller_backup_passphrase(&passphrase)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let selected = app.dialog().file()
+            .add_filter("HomeCluster encrypted backup", &["hcbak"])
+            .set_file_name("homecluster-controller.hcbak")
+            .blocking_save_file();
+        let Some(selected) = selected else { return Ok(None); };
+        let path = selected.into_path()
+            .map_err(|_| "The selected backup destination could not be resolved.".to_string())?;
+        let (client, token) = agent_client_with_timeout(Duration::from_secs(180))?;
+        let response = client
+            .post(format!("{AGENT_BASE_URL}/v1/backup/export"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "passphrase": passphrase }))
+            .send()
+            .map_err(|_| "HomeCluster could not create the encrypted controller backup.".to_string())?;
+        let status = response.status();
+        if !status.is_success() {
+            let detail = response.text().unwrap_or_default();
+            return Err(if detail.trim().is_empty() {
+                format!("Controller backup failed ({status}).")
+            } else { detail.trim().to_string() });
+        }
+        if response.content_length().unwrap_or(0) > (128 << 20) {
+            return Err("The controller backup exceeds the 128 MiB limit.".to_string());
+        }
+        let data = response.bytes()
+            .map_err(|_| "The encrypted controller backup could not be read.".to_string())?;
+        if data.is_empty() || data.len() > (128 << 20) {
+            return Err("The controller backup is empty or exceeds the 128 MiB limit.".to_string());
+        }
+        fs::write(&path, &data)
+            .map_err(|_| "The encrypted controller backup could not be saved to the selected location.".to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
+        Ok(Some(path.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|_| "The controller backup worker stopped unexpectedly.".to_string())?
+}
+
+#[tauri::command]
+async fn restore_controller_backup(app: AppHandle, passphrase: String) -> Result<Value, String> {
+    validate_controller_backup_passphrase(&passphrase)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let selected = app.dialog().file()
+            .add_filter("HomeCluster encrypted backup", &["hcbak"])
+            .blocking_pick_file();
+        let Some(selected) = selected else {
+            return Err("No controller backup file was selected.".to_string());
+        };
+        let path = selected.into_path()
+            .map_err(|_| "The selected controller backup path could not be resolved.".to_string())?;
+        let metadata = fs::metadata(&path)
+            .map_err(|_| "The selected controller backup file could not be inspected.".to_string())?;
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > (128 << 20) {
+            return Err("Choose a non-empty controller backup file no larger than 128 MiB.".to_string());
+        }
+        let data = fs::read(&path)
+            .map_err(|_| "The selected controller backup file could not be read.".to_string())?;
+        let (client, token) = agent_client_with_timeout(Duration::from_secs(180))?;
+        let response = client
+            .post(format!("{AGENT_BASE_URL}/v1/backup/restore"))
+            .bearer_auth(token)
+            .header("X-HomeCluster-Backup-Passphrase", passphrase)
+            .header(reqwest::header::CONTENT_TYPE, "application/vnd.homecluster.controller-backup+json")
+            .body(data)
+            .send()
+            .map_err(|_| "HomeCluster could not restore the controller backup.".to_string())?;
+        let status = response.status();
+        if !status.is_success() {
+            let detail = response.text().unwrap_or_default();
+            return Err(if detail.trim().is_empty() {
+                format!("Controller restore failed ({status}).")
+            } else { detail.trim().to_string() });
+        }
+        response.json::<Value>()
+            .map_err(|_| "The local agent returned an invalid controller restore response.".to_string())
+    })
+    .await
+    .map_err(|_| "The controller restore worker stopped unexpectedly.".to_string())?
+}
+
+#[tauri::command]
+fn get_training_runtime() -> Result<Value, String> {
+    workload_request(Method::GET, "/v1/training/runtime", None)
+}
+
 #[tauri::command]
 fn get_compute_policy() -> Result<Value, String> {
     workload_request(Method::GET, "/v1/compute/policy", None)
@@ -594,6 +708,97 @@ fn set_compute_policy(
 #[tauri::command]
 fn list_workload_tasks() -> Result<Value, String> {
     workload_request(Method::GET, "/v1/tasks", None)
+}
+
+#[tauri::command]
+fn list_tiny_lm_training_runs() -> Result<Value, String> {
+    workload_request(Method::GET, "/v1/training/runs", None)
+}
+
+#[tauri::command]
+fn create_tiny_lm_training_step(run_id: String, seed: i64, world_size: usize, text: String) -> Result<Value, String> {
+    if text.len() < 2 || text.len() > 16384 {
+        return Err("Training text must contain between 2 and 16,384 UTF-8 bytes.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        "/v1/training/steps",
+        Some(serde_json::json!({
+            "run_id": run_id,
+            "seed": seed,
+            "world_size": world_size,
+            "text": text,
+        })),
+    )
+}
+
+#[tauri::command]
+fn restore_tiny_lm_training_run(run_id: String, checkpoint_sha256: String, text: String) -> Result<Value, String> {
+    if run_id.trim().is_empty() || run_id.len() > 128 {
+        return Err("Training run ID must contain between 1 and 128 UTF-8 bytes.".to_string());
+    }
+    if checkpoint_sha256.len() != 64
+        || !checkpoint_sha256.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err("Checkpoint SHA-256 must contain 64 lowercase hexadecimal characters.".to_string());
+    }
+    if text.len() < 2 || text.len() > 16384 {
+        return Err("Training text must contain between 2 and 16,384 UTF-8 bytes.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        "/v1/training/restore",
+        Some(serde_json::json!({
+            "run_id": run_id,
+            "checkpoint_sha256": checkpoint_sha256,
+            "text": text,
+        })),
+    )
+}
+
+#[tauri::command]
+fn start_tiny_lm_training_run(run_id: String, seed: i64, world_size: usize, text: String, target_steps: u64) -> Result<Value, String> {
+    if run_id.trim().is_empty() || run_id.len() > 128 {
+        return Err("Training run ID must contain between 1 and 128 UTF-8 bytes.".to_string());
+    }
+    if text.len() < 2 || text.len() > 16384 {
+        return Err("Training text must contain between 2 and 16,384 UTF-8 bytes.".to_string());
+    }
+    if !(1..=10000).contains(&target_steps) {
+        return Err("Automatic training target must be between 1 and 10,000 global steps.".to_string());
+    }
+    if !(1..=64).contains(&world_size) {
+        return Err("Worker shards must be between 1 and 64.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        "/v1/training/start",
+        Some(serde_json::json!({
+            "run_id": run_id,
+            "seed": seed,
+            "world_size": world_size,
+            "text": text,
+            "target_steps": target_steps,
+        })),
+    )
+}
+
+#[tauri::command]
+fn set_tiny_lm_training_run_state(run_id: String, action: String) -> Result<Value, String> {
+    if run_id.trim().is_empty() || run_id.len() > 128 {
+        return Err("Training run ID must contain between 1 and 128 UTF-8 bytes.".to_string());
+    }
+    if action != "pause" && action != "resume" {
+        return Err("Training action must be pause or resume.".to_string());
+    }
+    workload_request(
+        Method::POST,
+        "/v1/training/control",
+        Some(serde_json::json!({
+            "run_id": run_id,
+            "action": action,
+        })),
+    )
 }
 
 #[tauri::command]
@@ -941,9 +1146,15 @@ fn main() {
             get_resource_sharing_state,
             set_resource_sharing_enabled,
             get_compute_policy,
+            get_training_runtime,
             set_compute_policy,
             list_workload_tasks,
             create_matrix_workload,
+            create_tiny_lm_training_step,
+            list_tiny_lm_training_runs,
+            restore_tiny_lm_training_run,
+            start_tiny_lm_training_run,
+            set_tiny_lm_training_run_state,
             cancel_workload_task,
             pick_artifact_file,
             stage_artifact_file,
@@ -952,6 +1163,8 @@ fn main() {
             publish_artifact,
             sync_artifact,
             delete_artifact,
+            export_controller_backup,
+            restore_controller_backup,
             get_cluster,
             create_cluster,
             create_pairing_invitation,

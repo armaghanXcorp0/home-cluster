@@ -2,6 +2,7 @@ package pairing
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/resources"
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/workload"
+	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/trainingcore"
 )
 
 func NewAuthorityFromPrivateKey(clusterID string, privateKey ed25519.PrivateKey) (*Authority, error) {
@@ -123,6 +125,88 @@ func (a *Authority) loadState() error {
 		a.controllerComputePolicy = policy
 		a.controllerComputePolicySet = true
 	}
+	for id, run := range state.TrainingRuns {
+		if run.RunnerVersion == "" {
+			// State written before runner versioning used the original sequential sampler.
+			run.RunnerVersion = trainingcore.LegacyTinyByteLMRunnerVersion
+		}
+		if run.RunnerVersion != trainingcore.TinyByteLMRunnerVersion &&
+			run.RunnerVersion != trainingcore.LegacyTinyByteLMRunnerVersion {
+			return fmt.Errorf("training run %q has an unsupported runner version", id)
+		}
+		if id == "" || run.RunID != id || len(run.Tokens) < 2 || len(run.Tokens) > trainingcore.MaxDatasetBytes {
+			return fmt.Errorf("training run %q has invalid identity or data", id)
+		}
+		sampleCount := len(run.Tokens) - 1
+		if run.RunnerVersion == trainingcore.TinyByteLMRunnerVersion {
+			sampleCount = trainingcore.CountBytePairSamples(run.Tokens)
+		}
+		if run.WorldSize < 1 || run.WorldSize > trainingcore.MaxWorldSize || run.WorldSize > sampleCount {
+			return fmt.Errorf("training run %q has an invalid worker count", id)
+		}
+		if run.Status != trainingRunReady && run.Status != trainingRunRunning &&
+			run.Status != trainingRunFailed && run.Status != trainingRunPaused &&
+			run.Status != trainingRunCompleted {
+			return fmt.Errorf("training run %q has an invalid status", id)
+		}
+		if run.TargetSteps > maxAutoTrainingSteps ||
+			(run.TargetSteps == 0 && (run.AutoRun || run.Paused)) ||
+			(run.AutoRun && run.Paused) {
+			return fmt.Errorf("training run %q has invalid automatic-training settings", id)
+		}
+		if run.Paused && run.Status != trainingRunPaused && run.Status != trainingRunRunning {
+			return fmt.Errorf("training run %q has an inconsistent paused state", id)
+		}
+		if run.Status == trainingRunPaused && (!run.Paused || run.AutoRun) {
+			return fmt.Errorf("training run %q has an inconsistent paused status", id)
+		}
+		if run.Status == trainingRunCompleted &&
+			(run.TargetSteps == 0 || run.CompletedSteps < run.TargetSteps || run.AutoRun || run.Paused) {
+			return fmt.Errorf("training run %q has an inconsistent completed status", id)
+		}
+		if run.TargetSteps > 0 && run.CompletedSteps > run.TargetSteps {
+			return fmt.Errorf("training run %q exceeded its configured step target", id)
+		}
+		if err := run.Model.Validate(); err != nil {
+			return fmt.Errorf("training run %q has an invalid model: %w", id, err)
+		}
+		if run.NextStep != run.CompletedSteps {
+			return fmt.Errorf("training run %q has inconsistent committed-step counters", id)
+		}
+		if run.CheckpointSHA256 != "" {
+			checkpointDigest, err := hex.DecodeString(run.CheckpointSHA256)
+			if err != nil || len(checkpointDigest) != 32 || hex.EncodeToString(checkpointDigest) != run.CheckpointSHA256 {
+				return fmt.Errorf("training run %q has an invalid checkpoint digest", id)
+			}
+		}
+		modelSHA, err := trainingcore.ModelDigest(run.Model)
+		if err != nil || modelSHA != run.ModelSHA256 {
+			return fmt.Errorf("training run %q has a mismatched model digest", id)
+		}
+		datasetSHA := sha256.Sum256(run.Tokens)
+		if hex.EncodeToString(datasetSHA[:]) != run.DatasetSHA256 {
+			return fmt.Errorf("training run %q has a mismatched dataset digest", id)
+		}
+		if len(run.TokenizerSHA256) != 64 {
+			return fmt.Errorf("training run %q has an invalid tokenizer digest", id)
+		}
+		tokenizerDigest, decodeErr := hex.DecodeString(run.TokenizerSHA256)
+		if decodeErr != nil || len(tokenizerDigest) != 32 {
+			return fmt.Errorf("training run %q has an invalid tokenizer digest", id)
+		}
+		if run.Status == trainingRunRunning {
+			found := 0
+			for _, task := range state.WorkloadTasks {
+				if task.BatchID == run.CurrentBatchID && task.Kind == workload.KindTinyByteLMGradient {
+					found++
+				}
+			}
+			if run.CurrentBatchID == "" || found != run.WorldSize {
+				return fmt.Errorf("training run %q has an incomplete persisted gradient batch", id)
+			}
+		}
+		a.trainingRuns[id] = run
+	}
 	for id, task := range state.WorkloadTasks {
 		if id == "" || task.ID != id {
 			return fmt.Errorf("workload record %q has a mismatched ID", id)
@@ -154,6 +238,21 @@ func (a *Authority) loadState() error {
 			}
 		}
 		a.workloadTasks[id] = task
+	}
+	trainingStateChanged := false
+	for _, run := range a.trainingRuns {
+		if run.Status != trainingRunRunning { continue }
+		previousStatus, previousBatch, previousError := run.Status, run.CurrentBatchID, run.LastError
+		if err := a.commitTrainingBatchLocked(run.CurrentBatchID); err != nil {
+			return fmt.Errorf("recover training run %q: %w", run.RunID, err)
+		}
+		current := a.trainingRuns[run.RunID]
+		if current.Status != previousStatus || current.CurrentBatchID != previousBatch || current.LastError != previousError {
+			trainingStateChanged = true
+		}
+	}
+	if trainingStateChanged {
+		if err := a.saveLocked(); err != nil { return fmt.Errorf("persist recovered training state: %w",err) }
 	}
 	return nil
 }

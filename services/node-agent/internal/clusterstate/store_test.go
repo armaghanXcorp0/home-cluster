@@ -1,10 +1,13 @@
 package clusterstate
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/armaghanxcorp0/home-cluster/services/node-agent/internal/securefile"
 )
@@ -90,5 +93,45 @@ func TestLoadRejectsSymlinkMetadata(t *testing.T) {
 	}
 	if _, err := store.Load(); err == nil {
 		t.Fatal("Load() must reject a metadata symlink")
+	}
+}
+
+
+func TestRestoreInstallsProtectedControllerIdentityOnlyOnCleanStore(t *testing.T) {
+	source, err := New(t.TempDir())
+	if err != nil { t.Fatal(err) }
+	cluster, err := source.Create("Portable Cluster")
+	if err != nil { t.Fatal(err) }
+	key, err := source.LoadAuthorityPrivateKey()
+	if err != nil { t.Fatal(err) }
+
+	target, err := New(t.TempDir())
+	if err != nil { t.Fatal(err) }
+	if err := target.Restore(cluster, key, []byte("{}")); err != nil { t.Fatal(err) }
+	loaded, err := target.Load()
+	if err != nil { t.Fatal(err) }
+	if loaded.ID != cluster.ID || loaded.ControllerID != cluster.ControllerID {
+		t.Fatalf("restored cluster differs: %+v vs %+v", loaded, cluster)
+	}
+	restoredKey, err := target.LoadAuthorityPrivateKey()
+	if err != nil || !bytes.Equal(restoredKey, key) {
+		t.Fatalf("restored signing key differs: %v", err)
+	}
+	if err := target.Restore(cluster, key, []byte("{}")); err == nil {
+		t.Fatal("restore overwrote an already configured controller")
+	}
+}
+
+func TestRestoreRejectsInvalidOrIncompleteControllerMaterial(t *testing.T) {
+	store, err := New(t.TempDir())
+	if err != nil { t.Fatal(err) }
+	valid := Cluster{ID:"id", Name:"Valid Lab", ControllerID:"controller", CreatedAtUTC:time.Now().UTC()}
+	if err := store.Restore(valid, make([]byte, ed25519.PrivateKeySize), []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	empty, err := New(t.TempDir())
+	if err != nil { t.Fatal(err) }
+	if err := empty.Restore(Cluster{}, make([]byte, ed25519.PrivateKeySize), []byte("{}")); err == nil {
+		t.Fatal("empty cluster metadata was accepted")
 	}
 }

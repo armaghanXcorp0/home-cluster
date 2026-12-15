@@ -1,12 +1,24 @@
 # Distributed LLM Training Engine — Architecture Decision
 
-**Status:** Proposed architecture; no training engine is shipped yet.
+**Status:** An experimental network-distributed CPU training step is implemented for the tiny Go byte-level reference model. It uses the existing mTLS worker task channel, local CPU parallelism, controller-side gradient verification/aggregation, a global SGD update, persisted training-run state and a verified checkpoint artifact for every committed step. The desktop queues one step at a time. No Transformer/PyTorch runner, GPU executor, model/tensor parallelism, or physical multi-computer acceptance is shipped.
 
 ## Goal
 
 Train a small language model from scratch using selected Windows and Linux computers in one HomeCluster. Each node may contribute its own CPU or a compatible accelerator. A node never contributes a shared physical RAM pool: every node keeps its own memory and storage.
 
-The first actual model-training milestone should prove correct distributed gradients and checkpoint recovery on CPU before enabling any GPU backend. This is intentionally separate from the existing matrix-multiply workload prototype.
+The first CPU software milestone now has a distributed worker-queue implementation, global optimizer commit and per-step checkpoint artifacts. The next qualification gate is a real two-computer run with failure/restart testing on the target OSes before enabling any GPU backend. This remains separate from the existing matrix-multiply workload prototype.
+
+## Current runtime detection
+
+The desktop Workloads screen can inspect the existing Python 3 interpreter and report PyTorch, torch.distributed, Gloo/NCCL and local CUDA/ROCm/DirectML availability. The probe is bounded, executes only a fixed built-in inspection snippet, and does not install dependencies, execute user scripts or open distributed ports. See TRAINING-RUNTIME-PROBE.md. Its result is only a local capability hint; each node still needs a compatible fixed runner and a real tensor-operation test.
+
+## T1 tiny CPU reference implementation
+
+The Go package at services/node-agent/internal/trainingcore contains a deterministic byte-level neural bigram model (256-byte vocabulary, 16-dimensional embedding, 8,448 parameters), exact adjacent-byte sample sharding, per-rank cross-entropy gradients, sample-weighted aggregation, stale-model checks and clipped SGD. Its in-process reference harness compares one-rank and four-rank updates and tests that a small repeated corpus reduces loss. The mTLS worker queue now carries one bounded gradient task per rank to separate opted-in computers; each rank may further split its local shard across the CPU worker count selected for that machine. The controller recomputes each received gradient from its immutable task payload, rejects mismatches, aggregates every rank and applies one global SGD update only after the full step is complete.
+
+A versioned checkpoint codec binds model weights, dataset/tokenizer digests, runner version, committed step, world size, data cursor and SGD configuration. Its SHA-256 envelope rejects tampering and unknown fields. The controller saves the updated run state and a cluster-visible content-addressed checkpoint artifact after every committed step. On controller restart, the persisted run/task state is loaded; lost worker leases are requeued or failed according to the existing retry policy. Artifact-based fallback restoration after loss/corruption of the authority state is not yet wired.
+
+This is an intentionally tiny math/protocol proof, not a Transformer or meaningful language generator. The desktop queues one global step at a time; it is not an unattended multi-epoch or production LLM trainer. See TINY-BYTE-LM-REFERENCE.md.
 
 ## Framework direction
 
@@ -31,7 +43,7 @@ PyTorch's own security guidance states that its distributed primitives (includin
 
 Reference: [PyTorch security — Using distributed features](https://github.com/pytorch/pytorch/blob/main/SECURITY.md#using-distributed-features).
 
-The first HomeCluster adapter should therefore use an **mTLS parameter-server relay** over the existing pinned member transport, rather than raw Gloo/TCPStore connections:
+The current HomeCluster CPU reference uses an **mTLS parameter-server relay** over the existing pinned member transport, rather than raw Gloo/TCPStore connections:
 1. The controller creates a signed, immutable training-run specification referencing verified dataset, tokenizer and model artifacts by SHA-256 digest.
 2. Only approved, non-revoked members with a current mTLS identity can join the run. The controller assigns each a rank and an input-data shard.
 3. Every node downloads the exact verified model and data artifacts; the training runner is a built-in, versioned program, never an uploaded script.
@@ -40,7 +52,13 @@ The first HomeCluster adapter should therefore use an **mTLS parameter-server re
 6. The controller aggregates gradients weighted by the number of valid samples, applies the optimizer update, writes a new model artifact, and starts the next step only after the previous global step is committed.
 7. Workers do not advance to a later step using stale weights. If a worker disconnects, the run pauses or restarts the step under an explicit membership policy; it does not silently mix different model versions.
 
-This parameter-server relay trades some bandwidth and throughput for authenticated, encrypted, auditable node-to-controller traffic. Before any optimization, prove numerical equivalence against a single-process reference on a tiny fixed dataset. A future direct-collective mode is allowed only after HomeCluster provides a mutually authenticated encrypted tunnel for every peer-to-peer collective socket and tests reject non-members.
+The current relay trades some bandwidth and throughput for authenticated, encrypted, auditable node-to-controller traffic. Each rank is a bounded allow-listed worker task inside the existing lease/retry system; every worker result is independently recomputed by the controller. The tiny model's local parallel-gradient tests and controller verifier compare against the serial numerical reference. The active relay payload is bounded JSON inside TLS; the HCG1 binary codec below is not yet used on the live path. A future direct-collective mode is allowed only after HomeCluster provides a mutually authenticated encrypted tunnel for every peer-to-peer collective socket and tests reject non-members.
+
+## Gradient transport encoding
+
+The CPU reference includes a fixed HCG1 binary gradient envelope for future mTLS relay use. It carries run/step/model digest/rank/sample count/loss in a strict versioned JSON header, followed by the built-in model's fixed-shape little-endian float64 tensors. The decoder rejects unknown fields, unsupported versions, wrong shapes, truncated or trailing bytes, invalid digests, out-of-range metadata and non-finite tensor values. The codec is bounded to 128 KiB per gradient.
+
+This is a format prototype, not the active payload encoding. The live controller path uses per-task run/step/rank/model binding, member certificate authorization, bounded leases and deterministic re-verification over the existing mTLS worker queue. A measured migration to HCG1 is a future optimization; physical multi-computer acceptance is still pending.
 
 ## Training formats and data safety
 
@@ -84,3 +102,15 @@ The laptops reportedly have 8 GB RAM each. The first training model must be smal
 - Sending plaintext Gloo/NCCL/TCPStore collective traffic over a LAN.
 - Automatically enabling an AMD/NVIDIA backend because an adapter is detected.
 - Marking training complete before numerical equivalence, interruption recovery and real two-computer tests pass.
+
+
+## Deterministic epoch shuffling
+
+The experimental Go reference trainer now builds an explicit context/target byte-pair set from every adjacent byte in the submitted UTF-8 training text. Before each global step, it deterministically shuffles the complete sample set using the persisted run seed and committed-step index. It then shards pair boundaries across ranks. This is one full pass over the submitted samples per global step, not random sampling with replacement; retries of an uncommitted step reproduce the same sample order. Local CPU worker threads split their rank's packed pair shard and reduce gradients in deterministic worker order. The controller recomputes the exact pair-shard gradient before aggregation.
+
+The text field can contain multiple paragraphs/documents separated by newlines; newline bytes remain part of the byte-level corpus. This is still a single UTF-8 byte stream and a byte-level bigram model, not a semantic document loader, train/validation split, subword tokenizer, Transformer or production LLM pipeline.
+
+
+## Multi-document sample boundaries
+
+New v2 runs accept blank-line-separated UTF-8 documents. The controller canonicalizes them into an internal corpus with a reserved non-UTF-8 boundary marker. The deterministic epoch builder shuffles only valid within-document adjacent-byte samples and never creates a false cross-document prediction. The dataset digest pins the canonical corpus, and checkpoint restore reconstructs it from the original UI text. Existing v1 checkpoints and runs retain their legacy sequential byte stream.

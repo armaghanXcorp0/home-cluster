@@ -53,6 +53,49 @@ type WorkloadTask = {
   result?: { size: number; row_start: number; row_end: number; sha256: string; operations: number; verified: boolean };
   error?: string;
 };
+type TrainingRun = {
+  run_id: string;
+  status: string;
+  world_size: number;
+  target_steps: number;
+  auto_run: boolean;
+  paused: boolean;
+  next_step: number;
+  completed_steps: number;
+  model_sha256: string;
+  checkpoint_sha256?: string;
+  random_seed: number;
+  dataset_sha256: string;
+  last_loss?: number;
+  last_gradient_norm?: number;
+  current_batch_id?: string;
+  last_error?: string;
+  updated_at_utc: string;
+};
+type TrainingRuntimeDevice = {
+  name: string;
+  backend: string;
+  memory_bytes?: number;
+};
+type TrainingRuntime = {
+  status: string;
+  platform: string;
+  python_executable?: string;
+  python_version?: string;
+  pytorch_version?: string;
+  distributed_available: boolean;
+  gloo_available: boolean;
+  nccl_available: boolean;
+  cuda_version?: string;
+  rocm_version?: string;
+  cuda_available: boolean;
+  directml_available: boolean;
+  devices?: TrainingRuntimeDevice[];
+  cpu_training: string;
+  gpu_training: string;
+  notes?: string[];
+  probed_at_utc: string;
+};
 type ArtifactKind = "dataset" | "model" | "checkpoint";
 type ArtifactVisibility = "private" | "cluster";
 type ArtifactManifest = {
@@ -87,6 +130,23 @@ type MatrixBatchSummary = {
   created_at_utc: string;
   updated_at_utc: string;
 };
+
+function countTrainingSamples(text: string): number {
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const documents: string[] = [];
+  let current: string[] = [];
+  const flush = () => {
+    if (current.length > 0) documents.push(current.join("\n"));
+    current = [];
+  };
+  for (const line of normalized.split("\n")) {
+    if (line.trim().length === 0) flush();
+    else current.push(line);
+  }
+  flush();
+  const encoder = new TextEncoder();
+  return documents.reduce((total, document) => total + Math.max(0, encoder.encode(document).length - 1), 0);
+}
 
 function App() {
   const [screen, setScreen] = useState<Screen>("overview");
@@ -136,6 +196,10 @@ function App() {
   const [computeMemoryMB, setComputeMemoryMB] = useState(256);
   const [computeSaving, setComputeSaving] = useState(false);
   const [computeError, setComputeError] = useState("");
+  const [controllerBackupPassphrase, setControllerBackupPassphrase] = useState("");
+  const [controllerBackupBusy, setControllerBackupBusy] = useState(false);
+  const [controllerBackupError, setControllerBackupError] = useState("");
+  const [controllerBackupMessage, setControllerBackupMessage] = useState("");
   const [workloadTasks, setWorkloadTasks] = useState<WorkloadTask[]>([]);
   const [workloadBatches, setWorkloadBatches] = useState<MatrixBatchSummary[]>([]);
   const [workloadLoading, setWorkloadLoading] = useState(false);
@@ -143,6 +207,18 @@ function App() {
   const [workloadError, setWorkloadError] = useState("");
   const [matrixSize, setMatrixSize] = useState(32);
   const [matrixSeed, setMatrixSeed] = useState(42);
+  const [trainingText, setTrainingText] = useState("hello homecluster. this is a tiny byte-level language model training test.");
+  const [trainingWorldSize, setTrainingWorldSize] = useState(1);
+  const [trainingTargetSteps, setTrainingTargetSteps] = useState(20);
+  const [trainingRunId, setTrainingRunId] = useState("homecluster-demo-run");
+  const [trainingCheckpointSha, setTrainingCheckpointSha] = useState("");
+  const [trainingRuns, setTrainingRuns] = useState<TrainingRun[]>([]);
+  const [onlineTrainingWorkers, setOnlineTrainingWorkers] = useState(0);
+  const [trainingRunsError, setTrainingRunsError] = useState("");
+  const [trainingRuntime, setTrainingRuntime] = useState<TrainingRuntime | null>(null);
+  const [trainingRuntimeLoading, setTrainingRuntimeLoading] = useState(false);
+  const [trainingRuntimeError, setTrainingRuntimeError] = useState("");
+
   const [artifacts, setArtifacts] = useState<ArtifactManifest[]>([]);
   const [remoteArtifacts, setRemoteArtifacts] = useState<ArtifactManifest[]>([]);
   const [artifactLoading, setArtifactLoading] = useState(false);
@@ -152,6 +228,42 @@ function App() {
   const [artifactKind, setArtifactKind] = useState<ArtifactKind>("dataset");
   const [artifactVisibility, setArtifactVisibility] = useState<ArtifactVisibility>("cluster");
   const [artifactProgress, setArtifactProgress] = useState<ArtifactProgress | null>(null);
+
+  const refreshTrainingRuns = useCallback(async () => {
+    if (agentState !== "connected") {
+      setTrainingRuns([]);
+      setOnlineTrainingWorkers(0);
+      return;
+    }
+    try {
+      const result = await invoke<{ runs: TrainingRun[]; online_opted_in_workers: number }>("list_tiny_lm_training_runs");
+      setTrainingRuns(result.runs || []);
+      setOnlineTrainingWorkers(result.online_opted_in_workers || 0);
+      setTrainingRunsError("");
+    } catch (error) {
+      setOnlineTrainingWorkers(0);
+      setTrainingRunsError(typeof error === "string" ? error : "Could not load training runs.");
+    }
+  }, [agentState]);
+
+  const refreshTrainingRuntime = useCallback(async () => {
+    if (agentState !== "connected") {
+      setTrainingRuntimeLoading(false);
+      setTrainingRuntime(null);
+      setTrainingRuntimeError("Connect the local HomeCluster agent to inspect this computer's training runtime.");
+      return;
+    }
+    setTrainingRuntimeLoading(true);
+    try {
+      const result = await invoke<TrainingRuntime>("get_training_runtime");
+      setTrainingRuntime(result);
+      setTrainingRuntimeError("");
+    } catch (error) {
+      setTrainingRuntimeError(typeof error === "string" ? error : "Could not inspect the local training runtime.");
+    } finally {
+      setTrainingRuntimeLoading(false);
+    }
+  }, [agentState]);
 
   const refreshComputePolicy = useCallback(async () => {
     try {
@@ -274,6 +386,43 @@ function App() {
     }
   };
 
+
+  const exportControllerBackup = async () => {
+    setControllerBackupBusy(true);
+    setControllerBackupError("");
+    setControllerBackupMessage("");
+    try {
+      const path = await invoke<string | null>("export_controller_backup", { passphrase: controllerBackupPassphrase });
+      if (path) setControllerBackupMessage(`Encrypted controller backup saved to ${path}`);
+      setControllerBackupPassphrase("");
+    } catch (error) {
+      setControllerBackupError(typeof error === "string" ? error : "Could not export the controller backup.");
+    } finally {
+      setControllerBackupBusy(false);
+    }
+  };
+
+  const restoreControllerBackup = async () => {
+    if (!window.confirm("Restore the cluster identity and controller state from this backup? This only works on a computer with no existing HomeCluster cluster configured.")) return;
+    setControllerBackupBusy(true);
+    setControllerBackupError("");
+    setControllerBackupMessage("");
+    try {
+      const result = await invoke<{ restored: boolean; cluster?: { name: string; id: string } }>("restore_controller_backup", { passphrase: controllerBackupPassphrase });
+      if (result.restored) {
+        const nextState = await invoke<ClusterState>("get_cluster");
+        setClusterState(nextState);
+        await refreshComputePolicy();
+        setControllerBackupMessage(`Restored controller for ${result.cluster?.name ?? "your cluster"}. Re-sync shared artifacts from another approved computer.`);
+      }
+      setControllerBackupPassphrase("");
+    } catch (error) {
+      setControllerBackupError(typeof error === "string" ? error : "Could not restore the controller backup.");
+    } finally {
+      setControllerBackupBusy(false);
+    }
+  };
+
   const refreshResources = useCallback(async () => {
     if (agentState !== "connected") {
       setResourceError("Connect the local HomeCluster agent to view this computer's resources.");
@@ -345,9 +494,17 @@ function App() {
   useEffect(() => {
     if (screen !== "workloads") return;
     void refreshWorkloads();
-    const timer = window.setInterval(() => void refreshWorkloads(), 3000);
-    return () => window.clearInterval(timer);
-  }, [screen, agentState, clusterState?.configured]);
+    void refreshTrainingRuntime();
+    void refreshTrainingRuns();
+    const queueTimer = window.setInterval(() => void refreshWorkloads(), 3000);
+    const trainingTimer = window.setInterval(() => void refreshTrainingRuns(), 3000);
+    const runtimeTimer = window.setInterval(() => void refreshTrainingRuntime(), 60000);
+    return () => {
+      window.clearInterval(queueTimer);
+      window.clearInterval(trainingTimer);
+      window.clearInterval(runtimeTimer);
+    };
+  }, [screen, agentState, clusterState?.configured, refreshTrainingRuntime, refreshTrainingRuns]);
 
   const checkAgent = async () => {
     setAgentState("checking");
@@ -610,6 +767,77 @@ function App() {
     }
   };
 
+  const createTinyLMTrainingStep = async () => {
+    setWorkloadBusy(true);
+    setWorkloadError("");
+    try {
+      await invoke("create_tiny_lm_training_step", {
+        runId: trainingRunId,
+        seed: matrixSeed,
+        worldSize: trainingWorldSize,
+        text: trainingText,
+      });
+      await Promise.all([refreshWorkloads(), refreshTrainingRuns()]);
+    } catch (error) {
+      setWorkloadError(typeof error === "string" ? error : "Could not submit the tiny language-model training step.");
+    } finally {
+      setWorkloadBusy(false);
+    }
+  };
+
+  const startTinyLMTrainingRun = async () => {
+    setWorkloadBusy(true);
+    setWorkloadError("");
+    try {
+      await invoke("start_tiny_lm_training_run", {
+        runId: trainingRunId,
+        seed: matrixSeed,
+        worldSize: trainingWorldSize,
+        text: trainingText,
+        targetSteps: trainingTargetSteps,
+      });
+      await Promise.all([refreshWorkloads(), refreshTrainingRuns()]);
+    } catch (error) {
+      setWorkloadError(typeof error === "string" ? error : "Could not start automatic training.");
+    } finally {
+      setWorkloadBusy(false);
+    }
+  };
+
+  const controlTinyLMTrainingRun = async (runId: string, action: "pause" | "resume") => {
+    setWorkloadBusy(true);
+    setWorkloadError("");
+    try {
+      await invoke("set_tiny_lm_training_run_state", { runId, action });
+      await refreshTrainingRuns();
+    } catch (error) {
+      setWorkloadError(typeof error === "string" ? error : "Could not update the training run.");
+    } finally {
+      setWorkloadBusy(false);
+    }
+  };
+
+  const restoreTinyLMTrainingRun = async () => {
+    setWorkloadBusy(true);
+    setWorkloadError("");
+    try {
+      const restored = await invoke<TrainingRun>("restore_tiny_lm_training_run", {
+        runId: trainingRunId,
+        checkpointSha256: trainingCheckpointSha.trim(),
+        text: trainingText,
+      });
+      setTrainingRunId(restored.run_id);
+      setMatrixSeed(restored.random_seed);
+      setTrainingWorldSize(restored.world_size);
+      await refreshTrainingRuns();
+      setTrainingCheckpointSha("");
+    } catch (error) {
+      setWorkloadError(typeof error === "string" ? error : "Could not restore the training run from this checkpoint.");
+    } finally {
+      setWorkloadBusy(false);
+    }
+  };
+
   const cancelWorkload = async (taskId: string) => {
     setWorkloadBusy(true);
     setWorkloadError("");
@@ -641,6 +869,11 @@ function App() {
   };
 
   const reportingMembers = clusterMembers.filter((device) => device.status === "active" && device.resource_snapshot);
+  const trainingByteCount = new TextEncoder().encode(trainingText).length;
+  const trainingSampleCount = countTrainingSamples(trainingText);
+  const maxTrainingWorkers = Math.max(1, Math.min(onlineTrainingWorkers || 1, trainingSampleCount));
+  const trainingRunIdBytes = new TextEncoder().encode(trainingRunId).length;
+  const trainingCheckpointShaValid = /^[a-f0-9]{64}$/.test(trainingCheckpointSha.trim());
   const goHome = () => setScreen("overview");
   const openResources = () => {
     setResourceError("");
@@ -862,6 +1095,27 @@ function App() {
               <h1>Resources on this computer.</h1>
               <p>These are measurements from this computer only. They are not combined with other computers in your cluster.</p>
             </div>
+
+            <section className="panel controller-backup-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">CONTROLLER RECOVERY</div><h2>Encrypted cluster backup</h2></div>
+                <span className="step-count">{clusterState?.configured ? "Controller configured" : "Fresh computer"}</span>
+              </div>
+              <p>Protect the controller signing key, cluster identity, approved-device records, compute permissions, workload queue and training-run state in one password-encrypted file.</p>
+              <label className="workload-form-field" htmlFor="controller-backup-password">
+                <span>Backup password</span>
+                <input id="controller-backup-password" className="workload-input" type="password" autoComplete="new-password" value={controllerBackupPassphrase} maxLength={1024} onChange={(event) => setControllerBackupPassphrase(event.target.value)} placeholder="At least 12 printable ASCII characters" />
+                <small>Use the same password during restore. Store it separately from the .hcbak file.</small>
+              </label>
+              <div className="workload-action-row">
+                <button className="button button--primary" disabled={controllerBackupBusy || agentState !== "connected" || !clusterState?.configured || controllerBackupPassphrase.length < 12} onClick={() => void exportControllerBackup()}>{controllerBackupBusy ? "Working…" : "Export encrypted backup"}</button>
+                <button className="button button--secondary" disabled={controllerBackupBusy || agentState !== "connected" || clusterState?.configured || resourceSharingIsMember || controllerBackupPassphrase.length < 12} onClick={() => void restoreControllerBackup()}>{controllerBackupBusy ? "Working…" : "Restore from backup"}</button>
+              </div>
+              {controllerBackupError && <div className="pairing-error" role="alert">{controllerBackupError}</div>}
+              {controllerBackupMessage && <div className="resource-inline-success" role="status">{controllerBackupMessage}</div>}
+              <small>Restore is permitted only on a clean computer and never overwrites an existing cluster. Dataset, model and checkpoint files remain separate content-addressed artifacts; re-sync them from an approved member after recovery.</small>
+            </section>
+
             <div className="resource-toolbar">
               <div>
                 <strong>{agentHost?.hostname ?? "This computer"}</strong>
@@ -1199,6 +1453,109 @@ function App() {
               <h1>Cluster workloads.</h1>
               <p>Queue a matrix benchmark. HomeCluster splits it into row ranges so multiple opted-in computers can calculate different parts at the same time over the encrypted cluster connection.</p>
             </div>
+            <section className="panel training-runtime-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">LOCAL FRAMEWORK DETECTION</div><h2>Training runtime readiness</h2></div>
+                <button className="button button--secondary device-action-button" disabled={trainingRuntimeLoading || agentState !== "connected"} onClick={() => void refreshTrainingRuntime()}>{trainingRuntimeLoading ? "Checking…" : "Recheck runtime"}</button>
+              </div>
+              {trainingRuntimeError && <p className="resource-inline-error">{trainingRuntimeError}</p>}
+              {trainingRuntimeLoading && !trainingRuntime ? (
+                <p className="member-empty">Checking installed Python and machine-learning libraries…</p>
+              ) : trainingRuntime ? (
+                <>
+                  <div className="training-runtime-grid">
+                    <div><span>Python 3</span><strong>{trainingRuntime.python_version || "Not detected"}</strong></div>
+                    <div><span>PyTorch</span><strong>{trainingRuntime.pytorch_version || "Not detected"}</strong></div>
+                    <div><span>CPU distributed</span><strong>{trainingRuntime.cpu_training === "available" ? "Gloo available" : trainingRuntime.cpu_training === "experimental" ? "Experimental" : "Not ready"}</strong></div>
+                    <div><span>GPU runtime</span><strong>{trainingRuntime.cuda_available ? (trainingRuntime.rocm_version ? "ROCm" : "CUDA") : trainingRuntime.directml_available ? "DirectML (local)" : "Not ready"}</strong></div>
+                  </div>
+                  {trainingRuntime.devices && trainingRuntime.devices.length > 0 && (
+                    <div className="training-device-list">
+                      {trainingRuntime.devices.map((device, index) => (
+                        <div key={device.name + index}>
+                          <strong>{device.name}</strong>
+                          <span>{device.backend.toUpperCase()}{device.memory_bytes ? " · " + formatBytes(device.memory_bytes) : ""}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {trainingRuntime.notes && trainingRuntime.notes.length > 0 && (
+                    <ul className="training-runtime-notes">
+                      {trainingRuntime.notes.map((note, index) => <li key={index}>{note}</li>)}
+                    </ul>
+                  )}
+                  <p className="resource-note">This is a capability check only. It does not install PyTorch, start a training job or prove that a multi-node GPU backend is compatible. HomeCluster training communication will use authenticated encrypted transport, not exposed PyTorch peer ports.</p>
+                </>
+              ) : (
+                <p className="member-empty">Training runtime has not been checked yet.</p>
+              )}
+            </section>
+            <section className="panel workload-queue-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">PERSISTENT TRAINING RUNS</div><h2>Model training progress</h2><small>{onlineTrainingWorkers} online opted-in compute device{onlineTrainingWorkers === 1 ? "" : "s"} detected</small></div>
+                <button className="button button--secondary device-action-button" disabled={workloadBusy} onClick={() => void refreshTrainingRuns()}>Refresh runs</button>
+              </div>
+              {trainingRunsError && <p className="resource-inline-error">{trainingRunsError}</p>}
+              {trainingRuns.length === 0 ? (
+                <p className="member-empty">No training runs yet. Start a run below.</p>
+              ) : (
+                <div className="workload-task-list">
+                  {trainingRuns.map((run) => (
+                    <article className="workload-task-row" key={run.run_id}>
+                      <div className="workload-task-main">
+                        <strong>{run.run_id}</strong>
+                        <span>{run.paused && run.status === "running" ? "PAUSING" : run.status.toUpperCase()} · {run.completed_steps}{run.target_steps > 0 ? ` / ${run.target_steps} target steps` : " committed steps"} · next step {run.next_step} · {run.world_size} worker shards</span>
+                        <small>Model {run.model_sha256.slice(0, 16)}… · Updated {new Date(run.updated_at_utc).toLocaleString()}</small>
+                        {run.checkpoint_sha256 && <small>Verified checkpoint {run.checkpoint_sha256.slice(0, 20)}…</small>}
+                        {typeof run.last_loss === "number" && <small>Last loss {run.last_loss.toFixed(5)} · gradient norm {Number(run.last_gradient_norm || 0).toFixed(5)}</small>}
+                        {run.last_error && <small className="resource-inline-error">{run.last_error}</small>}
+                        {run.target_steps > 0 && run.status !== "completed" && (
+                          <div className="workload-action-row">
+                            <button className="button button--secondary device-action-button" disabled={workloadBusy} onClick={() => void controlTinyLMTrainingRun(run.run_id, run.status === "failed" || run.paused ? "resume" : "pause")}>{run.status === "failed" ? "Retry failed step" : run.paused ? "Resume training" : "Pause after current step"}</button>
+                          </div>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+            <section className="panel workload-create-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">EXPERIMENTAL CPU TRAINING</div><h2>Train tiny byte-level model</h2></div>
+                <span className="step-count">Gradient shards</span>
+              </div>
+              <label className="workload-form-field" htmlFor="training-run-id">
+                <span>Training run ID</span>
+                <input id="training-run-id" className="workload-input" value={trainingRunId} maxLength={128} onChange={(event) => setTrainingRunId(event.target.value)} />
+              </label>
+              <label className="workload-form-field" htmlFor="training-text">
+                <span>Training text (UTF-8 bytes)</span>
+                <textarea id="training-text" className="workload-input" rows={4} value={trainingText} onChange={(event) => setTrainingText(event.target.value.slice(0, 16384))} />
+                <small>{trainingByteCount} / 16,384 bytes · {trainingSampleCount} valid byte-pair samples. Separate documents with a blank line; pairs never cross document boundaries. This remains a tiny next-byte reference, not a Transformer.</small>
+              </label>
+              <label className="workload-form-field" htmlFor="training-world-size">
+                <span>Worker shards</span>
+                <input id="training-world-size" className="workload-input" type="number" min={1} value={trainingWorldSize} max={maxTrainingWorkers} onChange={(event) => setTrainingWorldSize(Math.max(1, Math.min(maxTrainingWorkers, Number(event.target.value) || 1)))} />
+                <small>One gradient rank per online opted-in computer. Each computer keeps its own full model replica; RAM is not pooled.</small>
+              </label>
+              <label className="workload-form-field" htmlFor="training-target-steps">
+                <span>Automatic training target (global steps)</span>
+                <input id="training-target-steps" className="workload-input" type="number" min={1} max={10000} value={trainingTargetSteps} onChange={(event) => setTrainingTargetSteps(Math.min(10000, Math.max(1, Number(event.target.value) || 1)))} />
+                <small>HomeCluster queues the next step only after the previous distributed step is verified and checkpointed. Maximum 10,000 steps per run.</small>
+              </label>
+              <label className="workload-form-field" htmlFor="training-checkpoint-sha">
+                <span>Restore checkpoint SHA-256</span>
+                <input id="training-checkpoint-sha" className="workload-input" value={trainingCheckpointSha} maxLength={64} spellCheck={false} autoCapitalize="off" onChange={(event) => setTrainingCheckpointSha(event.target.value.trim().toLowerCase())} placeholder="Paste the full 64-character checkpoint digest" />
+                <small>Use the full digest shown in Artifacts and provide the exact original training text above. Restore is only available when this run record is missing.</small>
+              </label>
+              <div className="workload-action-row">
+                <button className="button button--primary" disabled={workloadBusy || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingRunId.trim() || trainingRunIdBytes > 128 || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers || trainingWorldSize > trainingSampleCount} onClick={() => void createTinyLMTrainingStep()}>{workloadBusy ? "Submitting…" : "Queue one step"}</button>
+                <button className="button button--primary" disabled={workloadBusy || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingRunId.trim() || trainingRunIdBytes > 128 || onlineTrainingWorkers < 1 || trainingWorldSize > onlineTrainingWorkers || trainingWorldSize > trainingSampleCount || trainingTargetSteps < 1 || trainingTargetSteps > 10000} onClick={() => void startTinyLMTrainingRun()}>{workloadBusy ? "Starting…" : "Start automatic training"}</button>
+                <button className="button button--secondary" disabled={workloadBusy || !trainingRunId.trim() || trainingRunIdBytes > 128 || trainingByteCount < 2 || trainingByteCount > 16384 || !trainingCheckpointShaValid} onClick={() => void restoreTinyLMTrainingRun()}>{workloadBusy ? "Working…" : "Restore checkpoint"}</button>
+              </div>
+              <p className="resource-note">Experimental CPU-only byte-level bigram reference. Automatic runs queue one distributed step at a time, verify all gradients, and checkpoint every committed step. Pause takes effect at the next committed boundary. This is not a Transformer, GPU trainer or production LLM.</p>
+            </section>
             <section className="panel workload-create-panel">
               <div className="panel-heading">
                 <div><div className="eyebrow">SAFE TEST WORKLOAD</div><h2>Run a matrix benchmark</h2></div>
