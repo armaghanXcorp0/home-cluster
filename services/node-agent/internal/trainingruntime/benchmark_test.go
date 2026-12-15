@@ -1,9 +1,12 @@
 package trainingruntime
 
 import (
+	"context"
 	"math"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateBenchmarkRequest(t *testing.T) {
@@ -68,5 +71,34 @@ func TestFiniteRejectsNaNAndInfinity(t *testing.T) {
 	}
 	if finite(math.NaN()) || finite(math.Inf(1)) || finite(math.Inf(-1)) {
 		t.Fatal("non-finite values were accepted")
+	}
+}
+
+
+func TestEmbeddedPythonProgramsHaveValidSyntax(t *testing.T) {
+	interpreter := ""
+	for _, candidate := range []string{"python3", "python"} {
+		if path, err := exec.LookPath(candidate); err == nil {
+			interpreter = path
+			break
+		}
+	}
+	if interpreter == "" {
+		t.Skip("Python is not installed on this test runner; syntax check skipped")
+	}
+
+	for name, program := range map[string]string{
+		"GPU runtime probe": pythonProbe,
+		"Transformer benchmark": transformerBenchmark,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, interpreter, "-I", "-c", "import ast,sys; ast.parse(sys.stdin.read())")
+			command.Stdin = strings.NewReader(program)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("embedded Python program does not parse: %v: %s", err, strings.TrimSpace(string(output)))
+			}
+		})
 	}
 }
