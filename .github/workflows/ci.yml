@@ -111,6 +111,26 @@ jobs:
       - name: Frontend utility tests
         run: npm test
 
+  transformer-smoke:
+    name: Fixed PyTorch Transformer CPU smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install CPU-only PyTorch for the fixed smoke test
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+      - name: Execute fixed Transformer training update
+        working-directory: services/node-agent
+        run: go test ./internal/trainingruntime -run 'TestEmbeddedPythonProgramsHaveValidSyntax|TestFixedTransformerCPUTrainingBenchmark' -count=1 -v
+
   linux-desktop:
     name: Linux desktop installer (DEB + bundled agent)
     runs-on: ubuntu-24.04
