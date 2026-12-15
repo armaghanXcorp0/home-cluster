@@ -541,11 +541,11 @@ function App() {
     void refreshTrainingRuns();
     const queueTimer = window.setInterval(() => void refreshWorkloads(), 3000);
     const trainingTimer = window.setInterval(() => void refreshTrainingRuns(), 3000);
-    const runtimeTimer = window.setInterval(() => void refreshTrainingRuntime(), 60000);
+    // GPU execution probing allocates device tensors and runs backward passes.
+    // Run it once when the Workloads screen opens and only again on user request.
     return () => {
       window.clearInterval(queueTimer);
       window.clearInterval(trainingTimer);
-      window.clearInterval(runtimeTimer);
     };
   }, [screen, agentState, clusterState?.configured, refreshTrainingRuntime, refreshTrainingRuns]);
 
