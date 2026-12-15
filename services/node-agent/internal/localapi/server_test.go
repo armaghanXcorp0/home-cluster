@@ -660,3 +660,50 @@ func TestAutomaticTrainingAPIKeepsDocumentBoundariesInWorkerShards(t *testing.T)
 		}
 	}
 }
+
+
+func TestTrainingBenchmarkLocalAPIRequiresAuthenticationAndValidatesRequest(t *testing.T) {
+	isolateUserConfigDirectory(t)
+	token := strings.Repeat("d", 64)
+	server, err := NewServer(token, "benchmark-api-test", inventory.Collect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.http.Handler
+	makeRequest := func(method, body string, authorized bool) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(method, "/v1/training/benchmark", strings.NewReader(body))
+		request.RemoteAddr = "127.0.0.1:43210"
+		if authorized {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	unauthorized := makeRequest(http.MethodPost, `{"backend":"auto","steps":3}`, false)
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized benchmark status = %d, want %d", unauthorized.Code, http.StatusUnauthorized)
+	}
+
+	wrongMethod := makeRequest(http.MethodGet, "", true)
+	if wrongMethod.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("wrong method benchmark status = %d, want %d", wrongMethod.Code, http.StatusMethodNotAllowed)
+	}
+
+	invalidBackend := makeRequest(http.MethodPost, `{"backend":"cuda","steps":3}`, true)
+	if invalidBackend.Code != http.StatusBadRequest {
+		t.Fatalf("invalid backend status = %d, want %d; body=%s", invalidBackend.Code, http.StatusBadRequest, invalidBackend.Body.String())
+	}
+
+	invalidSteps := makeRequest(http.MethodPost, `{"backend":"gpu","steps":21}`, true)
+	if invalidSteps.Code != http.StatusBadRequest {
+		t.Fatalf("invalid step count status = %d, want %d; body=%s", invalidSteps.Code, http.StatusBadRequest, invalidSteps.Body.String())
+	}
+
+	unknownField := makeRequest(http.MethodPost, `{"backend":"auto","steps":3,"python":"evil.py"}`, true)
+	if unknownField.Code != http.StatusBadRequest {
+		t.Fatalf("unknown benchmark field status = %d, want %d; body=%s", unknownField.Code, http.StatusBadRequest, unknownField.Body.String())
+	}
+}
