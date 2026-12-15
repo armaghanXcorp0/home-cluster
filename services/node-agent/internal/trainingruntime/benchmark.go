@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -230,12 +231,10 @@ except Exception as exc:
 // and iteration count are validated before launching the isolated interpreter.
 func Benchmark(ctx context.Context, backend string, steps int) (BenchmarkResult, error) {
 	backend = strings.ToLower(strings.TrimSpace(backend))
-	if backend != "auto" && backend != "cpu" && backend != "gpu" {
-		return BenchmarkResult{}, errors.New("benchmark backend must be auto, cpu or gpu")
+	if err := validateBenchmarkRequest(backend, steps); err != nil {
+		return BenchmarkResult{}, err
 	}
-	if steps < 1 || steps > maxTransformerBenchmarkSteps {
-		return BenchmarkResult{}, fmt.Errorf("benchmark steps must be between 1 and %d", maxTransformerBenchmarkSteps)
-	}
+	backend = strings.ToLower(strings.TrimSpace(backend))
 
 	ctx, cancel := context.WithTimeout(ctx, transformerBenchmarkTimeout)
 	defer cancel()
@@ -247,7 +246,7 @@ func Benchmark(ctx context.Context, backend string, steps int) (BenchmarkResult,
 		{name: "python3", args: []string{"-I", "-c", transformerBenchmark, backend, strconv.Itoa(steps)}},
 		{name: "python", args: []string{"-I", "-c", transformerBenchmark, backend, strconv.Itoa(steps)}},
 	}
-	if strings.EqualFold("windows", runtimePlatform()) {
+	if runtime.GOOS == "windows" {
 		candidates = []struct {
 			name string
 			args []string
@@ -329,6 +328,17 @@ func Benchmark(ctx context.Context, backend string, steps int) (BenchmarkResult,
 		lastErr = errors.New("no Python interpreter could run the fixed Transformer benchmark")
 	}
 	return BenchmarkResult{}, lastErr
+}
+
+func validateBenchmarkRequest(backend string, steps int) error {
+	backend = strings.ToLower(strings.TrimSpace(backend))
+	if backend != "auto" && backend != "cpu" && backend != "gpu" {
+		return errors.New("benchmark backend must be auto, cpu or gpu")
+	}
+	if steps < 1 || steps > maxTransformerBenchmarkSteps {
+		return fmt.Errorf("benchmark steps must be between 1 and %d", maxTransformerBenchmarkSteps)
+	}
+	return nil
 }
 
 func finite(value float64) bool {
