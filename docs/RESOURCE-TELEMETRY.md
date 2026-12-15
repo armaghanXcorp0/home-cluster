@@ -50,7 +50,7 @@ Opted-in sharing includes CPU, memory, system-volume, detected GPU identity/opti
 
 - CPU and RAM are not merged across computers.
 - No cluster-wide total is calculated.
-- No resource limit, reservation or scheduling policy is enforced.
+- These telemetry readings do not themselves reserve capacity or schedule work. Separate contribution policies enforce CPU and process-memory limits for HomeCluster's isolated worker tasks; they do not pool or reserve the machine's remaining RAM.
 - GPU model detection does not mean a driver/runtime is ready or that an adapter can execute a selected workload.
 - Network values are cumulative byte counters, not live transfer speeds.
 - A system-volume reading does not mean the volume is shared with another computer.
@@ -59,4 +59,4 @@ Opted-in sharing includes CPU, memory, system-volume, detected GPU identity/opti
 
 The node-agent resource package validates CPU utilization bounds, physical memory arithmetic, disk capacity arithmetic, timestamp freshness and cancelled contexts. Loopback API tests check authentication and the sharing opt-in state. Pair-transport tests check an approved member's report, a missing certificate and revocation cleanup. Linux and Windows CI jobs run the relevant packages.
 
-GPU inventory is best-effort hardware discovery and must be compared with lspci/Device Manager and vendor tools on the actual lab devices. The current resource-sharing implementation still requires a fully green CI build and physical cross-computer testing. Validate local readings against the OS resource monitor on supported Pop!_OS and Windows hardware and confirm opt-in, opt-out, reconnect and revocation behavior with two real computers.
+GPU inventory is best-effort hardware discovery and must be compared with lspci/Device Manager and vendor tools on the actual lab devices. Current Linux/Windows CI exercises the resource and peer-report code. Physical acceptance is still required: validate local readings against OS resource monitors on the supported Pop!_OS and Windows computers and confirm opt-in, opt-out, reconnect and revocation behavior with two real devices.
