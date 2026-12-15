@@ -174,9 +174,12 @@ def train_benchmark(device, backend, device_name, note):
     started = time.perf_counter()
     for _ in range(steps):
         loss = step()
+    # Move the loss to CPU before stopping the timer so asynchronous
+    # DirectML device work is included in the measurement.
+    final_loss = float(loss.detach().cpu().item())
     synchronize(device, backend)
     elapsed = max(time.perf_counter() - started, 1e-9)
-    elapsed_ms = int(elapsed * 1000)
+    elapsed_ms = max(1, int(elapsed * 1000))
     steps_per_second = float(steps) / elapsed
     result = {
         "status": "passed",
@@ -191,7 +194,7 @@ def train_benchmark(device, backend, device_name, note):
         "milliseconds_per_step": (elapsed * 1000.0) / steps,
         "steps_per_second": steps_per_second,
         "tokens_per_second": steps_per_second * BATCH * SEQ,
-        "final_loss": float(loss.detach().cpu().item()),
+        "final_loss": final_loss,
         "note": note,
     }
     if backend in ("cuda", "rocm"):
