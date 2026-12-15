@@ -102,3 +102,35 @@ func TestEmbeddedPythonProgramsHaveValidSyntax(t *testing.T) {
 		})
 	}
 }
+
+
+func TestFixedTransformerCPUTrainingBenchmark(t *testing.T) {
+	interpreter := ""
+	for _, candidate := range []string{"python3", "python"} {
+		path, err := exec.LookPath(candidate)
+		if err != nil {
+			continue
+		}
+		check := exec.Command(path, "-I", "-c", "import torch")
+		if check.Run() == nil {
+			interpreter = path
+			break
+		}
+	}
+	if interpreter == "" {
+		t.Skip("PyTorch is not installed on this test runner")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), transformerBenchmarkTimeout+5*time.Second)
+	defer cancel()
+	result, err := Benchmark(ctx, "cpu", 1)
+	if err != nil {
+		t.Fatalf("fixed CPU Transformer benchmark failed: %v", err)
+	}
+	if result.Status != "passed" || result.Backend != "cpu" ||
+		result.Steps != 1 || result.ParameterCount <= 0 ||
+		result.StepsPerSecond <= 0 || result.TokensPerSecond <= 0 ||
+		!finite(result.FinalLoss) {
+		t.Fatalf("fixed CPU Transformer benchmark returned incomplete result: %+v", result)
+	}
+}
