@@ -75,16 +75,16 @@ Reference: [PyTorch Distributed Checkpoint](https://docs.pytorch.org/docs/stable
 
 ## Phased implementation and exit criteria
 
-| Step | Deliverable | Required evidence |
-|---|---|---|
-| T0 | Training runtime capability probe | Per-node Python/framework version, CPU/GPU backend, distributed backend, memory estimate and clear unsupported reason; no automatic assumptions |
-| T1 | Fixed tiny language model runner | Reproducible tokenizer/model config; single-node CPU loss decreases on a small public/synthetic corpus |
-| T2 | Secure training-run protocol | mTLS enrollment, rank assignment, immutable run spec, worker lease, cancellation and versioned step state |
-| T3 | Gradient relay and optimizer coordinator | Two CPU nodes produce the same update as a serial reference within declared floating-point tolerance; malformed/duplicate/stale gradients rejected |
-| T4 | Checkpoint + resume | Kill a worker/controller between steps, restart from last committed checkpoint, verify model/optimizer/step/data cursor and loss continuity |
-| T5 | Heterogeneous backend qualification | Per-node backend is explicitly detected; CPU fallback and supported GPU use compare numerically against the reference |
-| T6 | Model/tensor parallelism | A model larger than an individual node's memory is sharded across nodes, with encrypted collective transport, measured memory savings and correctness tests |
-| T7 | Performance qualification | Compare single PC, CPU multi-node and each verified GPU node; report step time, throughput, network traffic, RAM/VRAM and scaling efficiency |
+| Step | Deliverable | Status at this snapshot | Remaining exit evidence |
+|---|---|---|---|
+| T0 | Local runtime capability probe | **Implemented locally**; fixed CUDA/ROCm/DirectML tensor smoke test and synthetic local Transformer benchmark are merged | Physical results on each target device; this is not cluster GPU readiness |
+| T1 | Tiny language-model reference | **Implemented as Go TinyByteLM CPU prototype** with deterministic byte-pair training and local parallel gradients | Replace/extend with a useful fixed PyTorch Transformer runner; add semantic tokenizer and train/validation pipeline |
+| T2 | Secure training-run protocol | **Implemented for TinyByteLM CPU path** through approved-member mTLS worker tasks, immutable per-rank payloads, leases and cancellation | Versioned Transformer run manifest and exact runner/model/dataset/tokenizer bindings |
+| T3 | Gradient relay and optimizer coordinator | **Implemented for fixed TinyByteLM tensors**; controller independently recomputes worker results and commits one global update | PyTorch tensor schema, size/finite-value validation and numerical equivalence over two real computers |
+| T4 | Checkpoint + resume | **Implemented for CPU reference** with per-step artifacts, persisted run state, restart/lease recovery and manual missing-run reconstruction from a verified checkpoint when controller identity and artifact store remain available | Physical controller/worker interruption tests; distributed Transformer optimizer/RNG/data-shard checkpointing |
+| T5 | Heterogeneous backend qualification | **Local-only diagnostics implemented**; no GPU worker executor | Per-node compatibility admission, bounded GPU executor, explicit VRAM budgets and cluster CPU fallback tests |
+| T6 | Model/tensor parallelism | **Not implemented** | Real parameter/layer sharding, encrypted activation exchange, reshardable optimizer/checkpoints and proof a model larger than one node's RAM/VRAM can train |
+| T7 | Performance qualification | **Not complete** | Single-node and multi-node CPU/GPU timing, network traffic, RAM/VRAM and scaling-efficiency results over Ethernet/Wi-Fi |
 
 ## Hardware constraints for this lab
 
