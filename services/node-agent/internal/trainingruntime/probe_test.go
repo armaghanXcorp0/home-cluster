@@ -112,3 +112,65 @@ func TestProbeCandidatesReportsMissingInterpreter(t *testing.T) {
 		t.Fatalf("missing Python interpreter error = %v", err)
 	}
 }
+
+
+func TestApplyGPUReadinessRequiresSuccessfulForwardBackward(t *testing.T) {
+	tests := []struct {
+		name string
+		report pythonReport
+		wantState string
+		wantBackend string
+		wantTested bool
+	}{
+		{
+			name: "CUDA smoke test passed",
+			report: pythonReport{CUDAAvailable: true, CUDAVersion: "12.4", CUDAExecutionTested: true},
+			wantState: "local-only", wantBackend: "cuda", wantTested: true,
+		},
+		{
+			name: "ROCm smoke test passed",
+			report: pythonReport{CUDAAvailable: true, ROCmVersion: "7.2", CUDAExecutionTested: true},
+			wantState: "local-only", wantBackend: "rocm", wantTested: true,
+		},
+		{
+			name: "DirectML passes after CUDA fails",
+			report: pythonReport{CUDAAvailable: true, CUDAVersion: "12.4", CUDAExecutionError: "unsupported op", DirectMLAvailable: true, DirectMLExecutionTested: true},
+			wantState: "local-only", wantBackend: "directml", wantTested: true,
+		},
+		{
+			name: "runtime detected but operation failed",
+			report: pythonReport{CUDAAvailable: true, CUDAVersion: "12.4", CUDAExecutionError: "kernel launch failed"},
+			wantState: "detected-unverified", wantBackend: "", wantTested: false,
+		},
+		{
+			name: "no GPU runtime",
+			report: pythonReport{},
+			wantState: "unavailable", wantBackend: "", wantTested: false,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := Result{GPUTraining: "unavailable", Notes: []string{}}
+			applyGPUReadiness(&got, test.report)
+			if got.GPUTraining != test.wantState ||
+				got.GPUExecutionBackend != test.wantBackend ||
+				got.GPUExecutionTested != test.wantTested {
+				t.Fatalf("unexpected readiness result: %+v", got)
+			}
+		})
+	}
+}
+
+func TestPythonProbeIncludesRealDeviceOperation(t *testing.T) {
+	for _, required := range []string{
+		"sample = torch.randn((8, 32), device=device, requires_grad=True)",
+		"loss.backward()",
+		"torch.cuda.synchronize(device)",
+		"directml_execution_tested",
+		"execution_tested",
+	} {
+		if !strings.Contains(pythonProbe, required) {
+			t.Fatalf("runtime probe is missing %q", required)
+		}
+	}
+}

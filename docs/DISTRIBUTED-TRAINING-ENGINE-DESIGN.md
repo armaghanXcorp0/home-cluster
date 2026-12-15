@@ -1,6 +1,6 @@
 # Distributed LLM Training Engine — Architecture Decision
 
-**Status:** An experimental network-distributed CPU training step is implemented for the tiny Go byte-level reference model. It uses the existing mTLS worker task channel, local CPU parallelism, controller-side gradient verification/aggregation, a global SGD update, persisted training-run state and a verified checkpoint artifact for every committed step. The desktop queues one step at a time. No Transformer/PyTorch runner, GPU executor, model/tensor parallelism, or physical multi-computer acceptance is shipped.
+**Status:** An experimental network-distributed CPU training step is implemented for the tiny Go byte-level reference model. It uses the existing mTLS worker task channel, local CPU parallelism, controller-side gradient verification/aggregation, a global SGD update, persisted training-run state and a verified checkpoint artifact for every committed step. A separate fixed two-layer PyTorch Transformer benchmark and GPU forward/backward smoke test now qualify one local CPU/CUDA/ROCm/DirectML backend; these synthetic local checks do not enter the cluster queue. No distributed PyTorch/Transformer runner, GPU worker executor, model/tensor parallelism, or physical multi-computer acceptance is shipped.
 
 ## Goal
 

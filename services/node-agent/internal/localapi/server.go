@@ -89,6 +89,7 @@ func NewServer(token, version string, collector func() (inventory.HostInventory,
 	mux.HandleFunc("/v1/resources/sharing", server.handleResourceSharing)
 	mux.HandleFunc("/v1/compute/policy", server.handleComputePolicy)
 	mux.HandleFunc("/v1/training/runtime", server.handleTrainingRuntime)
+	mux.HandleFunc("/v1/training/benchmark", server.handleTrainingBenchmark)
 	mux.HandleFunc("/v1/training/steps", server.handleTrainingStep)
 	mux.HandleFunc("/v1/training/runs", server.handleTrainingRuns)
 	mux.HandleFunc("/v1/training/restore", server.handleTrainingRestore)
@@ -534,6 +535,45 @@ func (s *Server) handleTrainingRuntime(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 21*time.Second)
 	defer cancel()
 	writeJSON(w, trainingruntime.Probe(ctx))
+}
+
+func (s *Server) handleTrainingBenchmark(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request struct {
+		Backend string `json:"backend"`
+		Steps int `json:"steps"`
+	}
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid Transformer benchmark request", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "Transformer benchmark request must contain one JSON object", http.StatusBadRequest)
+		return
+	}
+	if err := trainingruntime.ValidateBenchmarkRequest(request.Backend, request.Steps); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 46*time.Second)
+	defer cancel()
+	result, err := trainingruntime.Benchmark(ctx, request.Backend, request.Steps)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			http.Error(w, "Transformer benchmark exceeded its 45-second safety limit", http.StatusGatewayTimeout)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, result)
 }
 
 func (s *Server) handleTrainingStep(w http.ResponseWriter, r *http.Request) {
