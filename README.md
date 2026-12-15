@@ -32,6 +32,7 @@ The Artifacts screen can import a dataset, model-weight file or checkpoint throu
 - docs/DISTRIBUTED-COMPUTE-ROADMAP.md — Authenticated distributed workloads and LLM training roadmap.\n- docs/DISTRIBUTED-TRAINING-ENGINE-DESIGN.md — Secure PyTorch-based training architecture, transport decision and acceptance milestones.
 - docs/WORKLOAD-QUEUE-PROTOTYPE.md — How to opt in and validate the first CPU worker workflow.
 - docs/PHYSICAL-ACCEPTANCE-REPORT.md — Real-device test evidence template.
+- docs/IMPLEMENTATION-STATUS-AND-ACCEPTANCE.md — Consolidated shipped status and remaining engineering/physical gates.
 - tests/ — Automated tests for pure frontend helpers.
 
 ## Build installers
