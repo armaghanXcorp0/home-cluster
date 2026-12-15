@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os/exec"
 	"runtime"
@@ -277,11 +278,9 @@ func Benchmark(ctx context.Context, backend string, steps int) (BenchmarkResult,
 			}
 			continue
 		}
-		var report benchmarkReport
-		decoder := json.NewDecoder(strings.NewReader(string(output)))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&report); err != nil {
-			lastErr = errors.New("Transformer benchmark returned invalid JSON")
+		report, decodeErr := decodeBenchmarkReport(output)
+		if decodeErr != nil {
+			lastErr = decodeErr
 			continue
 		}
 		if report.Status != "passed" && report.Status != "unavailable" && report.Status != "failed" {
@@ -331,6 +330,19 @@ func Benchmark(ctx context.Context, backend string, steps int) (BenchmarkResult,
 		lastErr = errors.New("no Python interpreter could run the fixed Transformer benchmark")
 	}
 	return BenchmarkResult{}, lastErr
+}
+
+func decodeBenchmarkReport(raw []byte) (benchmarkReport, error) {
+	var report benchmarkReport
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&report); err != nil {
+		return benchmarkReport{}, errors.New("Transformer benchmark returned invalid JSON")
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return benchmarkReport{}, errors.New("Transformer benchmark must return exactly one JSON object")
+	}
+	return report, nil
 }
 
 func ValidateBenchmarkRequest(backend string, steps int) error {
