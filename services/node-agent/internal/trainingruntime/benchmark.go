@@ -234,7 +234,7 @@ except Exception as exc:
 // and iteration count are validated before launching the isolated interpreter.
 func Benchmark(ctx context.Context, backend string, steps int) (BenchmarkResult, error) {
 	backend = strings.ToLower(strings.TrimSpace(backend))
-	if err := validateBenchmarkRequest(backend, steps); err != nil {
+	if err := ValidateBenchmarkRequest(backend, steps); err != nil {
 		return BenchmarkResult{}, err
 	}
 	backend = strings.ToLower(strings.TrimSpace(backend))
