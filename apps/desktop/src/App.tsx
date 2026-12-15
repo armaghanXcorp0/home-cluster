@@ -76,6 +76,8 @@ type TrainingRuntimeDevice = {
   name: string;
   backend: string;
   memory_bytes?: number;
+  execution_tested: boolean;
+  execution_error?: string;
 };
 type TrainingRuntime = {
   status: string;
@@ -90,11 +92,31 @@ type TrainingRuntime = {
   rocm_version?: string;
   cuda_available: boolean;
   directml_available: boolean;
+  gpu_execution_tested: boolean;
+  gpu_execution_backend?: string;
   devices?: TrainingRuntimeDevice[];
   cpu_training: string;
   gpu_training: string;
   notes?: string[];
   probed_at_utc: string;
+};
+type TransformerBenchmark = {
+  status: string;
+  requested_backend: string;
+  backend?: string;
+  device_name?: string;
+  pytorch_version?: string;
+  steps: number;
+  batch_size: number;
+  sequence_length: number;
+  parameter_count?: number;
+  elapsed_millis?: number;
+  milliseconds_per_step?: number;
+  steps_per_second?: number;
+  tokens_per_second?: number;
+  final_loss?: number;
+  peak_memory_bytes?: number;
+  note?: string;
 };
 type ArtifactKind = "dataset" | "model" | "checkpoint";
 type ArtifactVisibility = "private" | "cluster";
@@ -218,6 +240,10 @@ function App() {
   const [trainingRuntime, setTrainingRuntime] = useState<TrainingRuntime | null>(null);
   const [trainingRuntimeLoading, setTrainingRuntimeLoading] = useState(false);
   const [trainingRuntimeError, setTrainingRuntimeError] = useState("");
+  const [trainingBenchmark, setTrainingBenchmark] = useState<TransformerBenchmark | null>(null);
+  const [trainingBenchmarkLoading, setTrainingBenchmarkLoading] = useState(false);
+  const [trainingBenchmarkError, setTrainingBenchmarkError] = useState("");
+  const [trainingBenchmarkBackend, setTrainingBenchmarkBackend] = useState<"auto" | "cpu" | "gpu">("auto");
 
   const [artifacts, setArtifacts] = useState<ArtifactManifest[]>([]);
   const [remoteArtifacts, setRemoteArtifacts] = useState<ArtifactManifest[]>([]);
@@ -264,6 +290,23 @@ function App() {
       setTrainingRuntimeLoading(false);
     }
   }, [agentState]);
+
+  const runTransformerBenchmark = async () => {
+    setTrainingBenchmarkLoading(true);
+    setTrainingBenchmarkError("");
+    setTrainingBenchmark(null);
+    try {
+      const result = await invoke<TransformerBenchmark>("run_transformer_benchmark", {
+        backend: trainingBenchmarkBackend,
+        steps: 3,
+      });
+      setTrainingBenchmark(result);
+    } catch (error) {
+      setTrainingBenchmarkError(typeof error === "string" ? error : "The local Transformer benchmark could not run.");
+    } finally {
+      setTrainingBenchmarkLoading(false);
+    }
+  };
 
   const refreshComputePolicy = useCallback(async () => {
     try {
@@ -1468,13 +1511,14 @@ function App() {
                     <div><span>PyTorch</span><strong>{trainingRuntime.pytorch_version || "Not detected"}</strong></div>
                     <div><span>CPU distributed</span><strong>{trainingRuntime.cpu_training === "available" ? "Gloo available" : trainingRuntime.cpu_training === "experimental" ? "Experimental" : "Not ready"}</strong></div>
                     <div><span>GPU runtime</span><strong>{trainingRuntime.cuda_available ? (trainingRuntime.rocm_version ? "ROCm" : "CUDA") : trainingRuntime.directml_available ? "DirectML (local)" : "Not ready"}</strong></div>
+                    <div><span>GPU execution</span><strong>{trainingRuntime.gpu_execution_tested ? (trainingRuntime.gpu_execution_backend || "GPU").toUpperCase() + " verified locally" : trainingRuntime.gpu_training === "detected-unverified" ? "Detected · test failed" : "Not qualified"}</strong></div>
                   </div>
                   {trainingRuntime.devices && trainingRuntime.devices.length > 0 && (
                     <div className="training-device-list">
                       {trainingRuntime.devices.map((device, index) => (
                         <div key={device.name + index}>
                           <strong>{device.name}</strong>
-                          <span>{device.backend.toUpperCase()}{device.memory_bytes ? " · " + formatBytes(device.memory_bytes) : ""}</span>
+                          <span>{device.backend.toUpperCase()}{device.memory_bytes ? " · " + formatBytes(device.memory_bytes) : ""} · {device.execution_tested ? "forward/backward passed" : "not verified"}</span>
                         </div>
                       ))}
                     </div>
@@ -1484,11 +1528,44 @@ function App() {
                       {trainingRuntime.notes.map((note, index) => <li key={index}>{note}</li>)}
                     </ul>
                   )}
-                  <p className="resource-note">This is a capability check only. It does not install PyTorch, start a training job or prove that a multi-node GPU backend is compatible. HomeCluster training communication will use authenticated encrypted transport, not exposed PyTorch peer ports.</p>
+                  <p className="resource-note">The GPU execution check runs a tiny fixed forward/backward operation only. It does not prove distributed GPU compatibility or create a training model. HomeCluster training communication will use authenticated encrypted transport, not exposed PyTorch peer ports.</p>
                 </>
               ) : (
                 <p className="member-empty">Training runtime has not been checked yet.</p>
               )}
+            </section>
+            <section className="panel training-benchmark-panel">
+              <div className="panel-heading">
+                <div><div className="eyebrow">LOCAL TRANSFORMER QUALIFICATION</div><h2>Test CPU / GPU training speed</h2></div>
+                <button className="button button--primary device-action-button" disabled={trainingBenchmarkLoading || agentState !== "connected"} onClick={() => void runTransformerBenchmark()}>{trainingBenchmarkLoading ? "Testing…" : "Run 3-step test"}</button>
+              </div>
+              <div className="training-benchmark-controls">
+                <label htmlFor="training-benchmark-backend">Use device</label>
+                <select id="training-benchmark-backend" value={trainingBenchmarkBackend} disabled={trainingBenchmarkLoading} onChange={(event) => setTrainingBenchmarkBackend(event.target.value as "auto" | "cpu" | "gpu")}>
+                  <option value="auto">Automatic (GPU if supported, otherwise CPU)</option>
+                  <option value="cpu">CPU only</option>
+                  <option value="gpu">GPU only (fail if not ready)</option>
+                </select>
+              </div>
+              {trainingBenchmarkError && <p className="resource-inline-error">{trainingBenchmarkError}</p>}
+              {trainingBenchmarkLoading && <p className="member-empty">Running a small synthetic Transformer forward/backward benchmark locally…</p>}
+              {trainingBenchmark && (
+                <div className="training-benchmark-result">
+                  <div className="training-runtime-grid">
+                    <div><span>Result</span><strong>{trainingBenchmark.status.toUpperCase()}</strong></div>
+                    <div><span>Backend</span><strong>{trainingBenchmark.backend ? trainingBenchmark.backend.toUpperCase() : "Unavailable"}</strong></div>
+                    <div><span>Steps / second</span><strong>{typeof trainingBenchmark.steps_per_second === "number" ? trainingBenchmark.steps_per_second.toFixed(2) : "—"}</strong></div>
+                    <div><span>Tokens / second</span><strong>{typeof trainingBenchmark.tokens_per_second === "number" ? Math.round(trainingBenchmark.tokens_per_second).toLocaleString() : "—"}</strong></div>
+                    <div><span>Time per step</span><strong>{typeof trainingBenchmark.milliseconds_per_step === "number" ? trainingBenchmark.milliseconds_per_step.toFixed(1) + " ms" : "—"}</strong></div>
+                    <div><span>Final loss</span><strong>{typeof trainingBenchmark.final_loss === "number" ? trainingBenchmark.final_loss.toFixed(4) : "—"}</strong></div>
+                    <div><span>Parameters</span><strong>{typeof trainingBenchmark.parameter_count === "number" ? trainingBenchmark.parameter_count.toLocaleString() : "—"}</strong></div>
+                    <div><span>Peak GPU memory</span><strong>{trainingBenchmark.peak_memory_bytes ? formatBytes(trainingBenchmark.peak_memory_bytes) : "Not reported"}</strong></div>
+                  </div>
+                  {trainingBenchmark.device_name && <small className="training-benchmark-device">{trainingBenchmark.device_name} · PyTorch {trainingBenchmark.pytorch_version || "version unavailable"} · {trainingBenchmark.elapsed_millis || 0} ms total</small>}
+                  {trainingBenchmark.note && <p className="resource-note">{trainingBenchmark.note}</p>}
+                </div>
+              )}
+              <p className="resource-note">This is a fixed 2-layer, 32-wide Transformer test using generated sample tokens. It does not read your dataset, upload information, save a model, or distribute training across computers. It measures whether this one computer can run the selected local backend.</p>
             </section>
             <section className="panel workload-queue-panel">
               <div className="panel-heading">
