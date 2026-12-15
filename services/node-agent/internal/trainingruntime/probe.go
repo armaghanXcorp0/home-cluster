@@ -258,24 +258,22 @@ func Probe(ctx context.Context) Result {
 		}
 		result.Status = "pytorch-distributed"
 	}
-	if report.CUDAAvailable && (report.CUDAVersion != "" || report.ROCmVersion != "") {
+	if report.CUDAExecutionTested {
 		result.Status = "pytorch-gpu"
-		if report.CUDAExecutionTested {
-			result.GPUTraining = "local-only"
-			result.Notes = append(result.Notes, "A fixed GPU forward/backward smoke test passed. Distributed GPU execution is not qualified.")
-		} else {
-			result.GPUTraining = "detected-unverified"
-			result.Notes = append(result.Notes, "A CUDA/ROCm runtime was detected, but the fixed forward/backward smoke test did not pass: "+report.CUDAExecutionError)
-		}
+		result.GPUTraining = "local-only"
+		result.Notes = append(result.Notes, "A fixed GPU forward/backward smoke test passed. Distributed GPU execution is not qualified.")
+	} else if report.DirectMLExecutionTested {
+		result.Status = "pytorch-gpu-local-only"
+		result.GPUTraining = "local-only"
+		result.Notes = append(result.Notes, "A fixed DirectML forward/backward smoke test passed. DirectML is local-only and is not treated as a distributed GPU backend.")
+	} else if report.CUDAAvailable && (report.CUDAVersion != "" || report.ROCmVersion != "") {
+		result.Status = "pytorch-gpu"
+		result.GPUTraining = "detected-unverified"
+		result.Notes = append(result.Notes, "A CUDA/ROCm runtime was detected, but the fixed forward/backward smoke test did not pass: "+report.CUDAExecutionError)
 	} else if report.DirectMLAvailable {
 		result.Status = "pytorch-gpu-local-only"
-		if report.DirectMLExecutionTested {
-			result.GPUTraining = "local-only"
-			result.Notes = append(result.Notes, "A fixed DirectML forward/backward smoke test passed. DirectML is local-only and is not treated as a distributed GPU backend.")
-		} else {
-			result.GPUTraining = "detected-unverified"
-			result.Notes = append(result.Notes, "DirectML was detected, but the fixed forward/backward smoke test did not pass: "+report.DirectMLExecutionError)
-		}
+		result.GPUTraining = "detected-unverified"
+		result.Notes = append(result.Notes, "DirectML was detected, but the fixed forward/backward smoke test did not pass: "+report.DirectMLExecutionError)
 	} else {
 		result.Notes = append(result.Notes, "No usable PyTorch CUDA/ROCm or DirectML device was detected; CPU remains the only candidate.")
 	}
