@@ -16,7 +16,7 @@ The desktop Workloads screen can inspect the existing Python 3 interpreter and r
 
 The Go package at services/node-agent/internal/trainingcore contains a deterministic byte-level neural bigram model (256-byte vocabulary, 16-dimensional embedding, 8,448 parameters), exact adjacent-byte sample sharding, per-rank cross-entropy gradients, sample-weighted aggregation, stale-model checks and clipped SGD. Its in-process reference harness compares one-rank and four-rank updates and tests that a small repeated corpus reduces loss. The mTLS worker queue now carries one bounded gradient task per rank to separate opted-in computers; each rank may further split its local shard across the CPU worker count selected for that machine. The controller recomputes each received gradient from its immutable task payload, rejects mismatches, aggregates every rank and applies one global SGD update only after the full step is complete.
 
-A versioned checkpoint codec binds model weights, dataset/tokenizer digests, runner version, committed step, world size, data cursor and SGD configuration. Its SHA-256 envelope rejects tampering and unknown fields. The controller saves the updated run state and a cluster-visible content-addressed checkpoint artifact after every committed step. On controller restart, the persisted run/task state is loaded; lost worker leases are requeued or failed according to the existing retry policy. Artifact-based fallback restoration after loss/corruption of the authority state is not yet wired.
+A versioned checkpoint codec binds model weights, dataset/tokenizer digests, runner version, committed step, world size, data cursor and SGD configuration. Its SHA-256 envelope rejects tampering and unknown fields. The controller saves the updated run state and a cluster-visible content-addressed checkpoint artifact after every committed step. On controller restart, the persisted run/task state is loaded; lost worker leases are requeued or failed according to the existing retry policy. Encrypted controller backup/restore separately recovers the signing identity, membership, policies, queue and training-run state; large artifact bytes remain external and must be re-synced. A missing run record can be manually reconstructed from a verified checkpoint only while the original controller authority key and artifact store remain available. A checkpoint alone does not recreate cluster identity or pairing state.
 
 This is an intentionally tiny math/protocol proof, not a Transformer or meaningful language generator. The desktop queues one global step at a time; it is not an unattended multi-epoch or production LLM trainer. See TINY-BYTE-LM-REFERENCE.md.
 
@@ -75,16 +75,16 @@ Reference: [PyTorch Distributed Checkpoint](https://docs.pytorch.org/docs/stable
 
 ## Phased implementation and exit criteria
 
-| Step | Deliverable | Required evidence |
-|---|---|---|
-| T0 | Training runtime capability probe | Per-node Python/framework version, CPU/GPU backend, distributed backend, memory estimate and clear unsupported reason; no automatic assumptions |
-| T1 | Fixed tiny language model runner | Reproducible tokenizer/model config; single-node CPU loss decreases on a small public/synthetic corpus |
-| T2 | Secure training-run protocol | mTLS enrollment, rank assignment, immutable run spec, worker lease, cancellation and versioned step state |
-| T3 | Gradient relay and optimizer coordinator | Two CPU nodes produce the same update as a serial reference within declared floating-point tolerance; malformed/duplicate/stale gradients rejected |
-| T4 | Checkpoint + resume | Kill a worker/controller between steps, restart from last committed checkpoint, verify model/optimizer/step/data cursor and loss continuity |
-| T5 | Heterogeneous backend qualification | Per-node backend is explicitly detected; CPU fallback and supported GPU use compare numerically against the reference |
-| T6 | Model/tensor parallelism | A model larger than an individual node's memory is sharded across nodes, with encrypted collective transport, measured memory savings and correctness tests |
-| T7 | Performance qualification | Compare single PC, CPU multi-node and each verified GPU node; report step time, throughput, network traffic, RAM/VRAM and scaling efficiency |
+| Step | Deliverable | Status at this snapshot | Remaining exit evidence |
+|---|---|---|---|
+| T0 | Local runtime capability probe | **Implemented locally**; fixed CUDA/ROCm/DirectML tensor smoke test and synthetic local Transformer benchmark are merged | Physical results on each target device; this is not cluster GPU readiness |
+| T1 | Tiny language-model reference | **Implemented as Go TinyByteLM CPU prototype** with deterministic byte-pair training and local parallel gradients | Replace/extend with a useful fixed PyTorch Transformer runner; add semantic tokenizer and train/validation pipeline |
+| T2 | Secure training-run protocol | **Implemented for TinyByteLM CPU path** through approved-member mTLS worker tasks, immutable per-rank payloads, leases and cancellation | Versioned Transformer run manifest and exact runner/model/dataset/tokenizer bindings |
+| T3 | Gradient relay and optimizer coordinator | **Implemented for fixed TinyByteLM tensors**; controller independently recomputes worker results and commits one global update | PyTorch tensor schema, size/finite-value validation and numerical equivalence over two real computers |
+| T4 | Checkpoint + resume | **Implemented for CPU reference** with per-step artifacts, persisted run state, restart/lease recovery and manual missing-run reconstruction from a verified checkpoint when controller identity and artifact store remain available | Physical controller/worker interruption tests; distributed Transformer optimizer/RNG/data-shard checkpointing |
+| T5 | Heterogeneous backend qualification | **Local-only diagnostics implemented**; no GPU worker executor | Per-node compatibility admission, bounded GPU executor, explicit VRAM budgets and cluster CPU fallback tests |
+| T6 | Model/tensor parallelism | **Not implemented** | Real parameter/layer sharding, encrypted activation exchange, reshardable optimizer/checkpoints and proof a model larger than one node's RAM/VRAM can train |
+| T7 | Performance qualification | **Not complete** | Single-node and multi-node CPU/GPU timing, network traffic, RAM/VRAM and scaling-efficiency results over Ethernet/Wi-Fi |
 
 ## Hardware constraints for this lab
 

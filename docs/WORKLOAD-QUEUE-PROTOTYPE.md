@@ -72,7 +72,7 @@ The current training branch also adds a first distributed CPU training path on t
 
 1. On the controller, enable **Use the controller computer as a worker** in **Resources**.
 2. On each additional computer, approve pairing and enable **Compute contribution**. The member agent checks that Linux systemd/cgroup v2 or Windows Job Object limits are available before saving the opt-in; unsupported machines cannot contribute. Keep the HomeCluster agent running and make sure those devices show online.
-3. On the controller, open **Workloads** and inspect **Training runtime readiness**. This panel only detects installed local runtimes; it does not install PyTorch or enable GPU training.
+3. On the controller, open **Workloads** and inspect **Training runtime readiness**. This panel checks the existing local runtime and attempts a small fixed tensor operation on detected GPU backends. The adjacent Transformer benchmark is a local synthetic workload only. Neither installs PyTorch or enables distributed GPU training.
 4. In **Model training progress**, check the number of online opted-in devices. Choose a **Worker shards** value no greater than that number. The controller enforces one rank per distinct computer.
 5. Enter a run ID and UTF-8 training text, select the worker shards, and set **Automatic training target** between 1 and 10,000 global steps. Select **Start automatic training**.
 6. The controller queues one global gradient batch at a time. It does not queue the next step until every rank in the current batch has completed, each gradient has passed controller-side verification, one global clipped-SGD update has been committed, and the checkpoint artifact is saved.
@@ -83,7 +83,7 @@ For a single manual global step, use **Queue one step** instead. Repeating that 
 
 A missing training-run record can also be reconstructed manually from a verified checkpoint while the controller authority and local artifact store are still available. In **Artifacts**, copy the full SHA-256 of a completed checkpoint. In **Workloads**, enter the original run ID, paste that digest into **Restore checkpoint SHA-256**, provide the exact original training text, and select **Restore checkpoint**. The agent verifies the artifact and checkpoint envelopes, run ID, dataset digest, tokenizer fingerprint, model digest, runner version, data cursor and optimizer configuration before restoring the committed model and next-step counter. It will not overwrite an existing run or accept different training text. After restore, queue the next step as usual.
 
-This is a per-run recovery path, not a replacement for the controller authority key/state backup: it does not recreate pairing membership, certificates, compute policies or the full workload queue after total loss of the authority state. Full-controller recovery and physical restore qualification remain open.
+This per-run recovery path does not recreate pairing membership, certificates, compute policies or the full workload queue. Full controller control-plane backup/restore is implemented separately through the password-encrypted `.hcbak` workflow. The backup must be available and large artifact bytes must be re-synced from an approved member; fresh-install restore and re-sync still require physical acceptance.
 
 An in-flight run and task batch are stored in the controller authority state. Worker leases recover abandoned assignments. A failed or cancelled rank fails the whole global step without advancing the model; the same run can be submitted again to retry that step. The desktop shows the committed step count, configured target, pause/running/completed state, last loss, model digest and latest checkpoint digest.
 
@@ -93,7 +93,7 @@ An in-flight run and task batch are stored in the controller authority state. Wo
 - Input: raw UTF-8 bytes, maximum 16,384 bytes per training request.
 - Parallelism: one data-parallel rank per participating computer; each node further uses its own configured local CPU worker count.
 - Synchronization: gradients travel as bounded task JSON inside the existing mTLS connection. The controller recomputes each result against the immutable model/data shard, aggregates all ranks and advances a single global model version.
-- Checkpointing: every committed step writes a versioned, SHA-256-verified checkpoint artifact and persists the run state. Controller authority-state restart restores the run and queue; restoring a run from a checkpoint after losing/corrupting the authority state is not yet implemented.
+- Checkpointing: every committed step writes a versioned, SHA-256-verified checkpoint artifact and persists the run state. Controller authority-state restart restores the run and queue. A missing run record can be manually reconstructed from a verified checkpoint with the original controller authority key, local artifact store and exact original training text; full control-plane recovery uses the encrypted `.hcbak` backup.
 - This is a training/protocol proof, not a Transformer, useful language generator or production LLM.
 
 ## Exact limitations
@@ -106,10 +106,10 @@ This is a CPU task-dispatch prototype, not a distributed-memory machine or distr
 - The memory budget is an OS-enforced process-memory ceiling for the isolated task process, in addition to the task's admission estimate. It does not reserve RAM or throttle unrelated applications.
 - If the Linux systemd user manager/controllers or Windows Job Object APIs cannot apply the limits, the worker fails closed and does not execute the task.
 - Physical confirmation of CPU quota, memory pressure, cancellation, OOM handling and cleanup is still required on the actual Pop!_OS and Windows devices.
-- GPU models are discovered; NVIDIA utilization, temperature and VRAM-use metrics are displayed when `nvidia-smi` exposes them. AMD telemetry and all GPU workload backends remain unimplemented.
-- GPU workload execution (including AMD Radeon RX 5500 XT support), a fixed PyTorch/Transformer runner, tensor/model parallelism and pooled physical RAM are not implemented.
+- GPU models are discovered; NVIDIA utilization, temperature and VRAM-use metrics are displayed when `nvidia-smi` exposes them. Local CUDA/ROCm/DirectML tensor smoke tests and a fixed synthetic local PyTorch Transformer benchmark are implemented; they do not add cluster workers.
+- Distributed GPU task execution (including any AMD Radeon RX 5500 XT support), a distributed PyTorch/Transformer runner, tensor/model parallelism and pooled physical RAM are not implemented.
 - The tiny Go bigram trainer supports a bounded automatic run of up to 10,000 global steps, queues only one distributed step at a time, checkpoints each committed update, and pauses at a committed-step boundary. Each global step traverses every adjacent-byte sample once, in deterministic shuffled order derived from the run seed and step index. A retry reproduces the same order. Newlines remain ordinary byte tokens, so the text field can contain multiple paragraphs, but the model still uses one byte stream rather than a semantic document loader, validation split, subword tokenizer, Transformer or production LLM pipeline.
-- Manual reconstruction of a missing training-run record from a verified checkpoint is implemented when the authority key and artifact store remain available. Full controller disaster recovery after loss of the authority key/state, and physical multi-node checkpoint/restore qualification, remain outstanding.
+- Manual reconstruction of a missing training-run record from a verified checkpoint is implemented when the authority key and artifact store remain available. An encrypted `.hcbak` controller backup/restore now covers the signing identity, membership, policies, workload queue and training-run state. Large artifact bytes remain separate and must be re-synced. Physical fresh-install restore and multi-node checkpoint/restore qualification remain outstanding.
 - Physical LAN testing across the target Linux and Windows computers is still required. Passing CI alone does not prove router, firewall, sleep/resume or real-device behavior.
 
 ## Acceptance test checklist

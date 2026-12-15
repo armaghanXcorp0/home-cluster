@@ -1,19 +1,19 @@
 # Content-addressed artifact transfer protocol
 
-This milestone adds a bounded, resumable storage and peer-transfer workflow for dataset, model-weight and checkpoint files. The desktop Artifacts screen imports files through a native picker, stages them in bounded chunks, and exposes publish-to-controller and download-and-verify actions. It is a transport foundation for future training orchestration, not a distributed training engine.
+HomeCluster provides a bounded, authenticated artifact store and a desktop workflow for moving dataset, model-weight and checkpoint files between approved cluster members. It is a transport layer for future training orchestration; storing a model does not mean the cluster can train it.
 
 ## Safety and limits
 
-- Only approved cluster members with a valid mTLS membership certificate can call the peer artifact endpoints.
-- Artifact IDs are the lowercase SHA-256 digest of the entire file.
-- Files are split into fixed 1 MiB chunks. Every chunk has its own SHA-256 digest in the manifest.
+- Only approved cluster members with a valid mTLS membership certificate can call peer artifact endpoints.
+- Artifact IDs are the lowercase SHA-256 digest of the complete file.
+- Files are split into fixed 1 MiB chunks. Each chunk has its own SHA-256 digest in the manifest.
 - Maximum artifact size: 1 GiB. Maximum stored data per node: 2 GiB. Maximum manifests per node: 64.
-- Allowed artifact kinds are `dataset`, `model` and `checkpoint`. Arbitrary executable files are not accepted as a workload.
+- Allowed artifact kinds are `dataset`, `model` and `checkpoint`; uploading a file does not make it executable.
 - Visibility is explicit: `private` can only be read by its owner; `cluster` can be read by approved members of the same cluster.
 - Only the original uploading device can add chunks, finalize or delete its artifact.
-- Chunk writes are idempotent. An interrupted upload can retry the same chunks; a conflicting chunk is rejected.
+- Chunk writes are idempotent. An exact retry after interruption is accepted; a conflicting chunk is rejected.
 - Finalization re-reads every chunk, verifies its declared size and per-chunk hash, then verifies the full-file SHA-256 and total size.
-- Data and manifests are stored under the current user's private HomeCluster configuration directory. They are not stored in the repository or exposed on public interfaces.
+- Data and manifests are stored under the current user's private HomeCluster configuration directory, not in the repository or on a public interface.
 
 ## Peer endpoints
 
@@ -38,24 +38,36 @@ Manifest JSON fields:
 - `size_bytes`: exact file length, 1 byte to 1 GiB.
 - `chunk_sha256`: ordered array of SHA-256 digests, one per 1 MiB chunk (the last may be smaller).
 
-A client computes the manifest locally, creates it, PUTs each chunk using its exact `Content-Length`, then calls `complete`. To resume after a network interruption, it can submit the same manifest and repeat already accepted chunks. An exact retry succeeds; a conflicting retry fails.
+## Desktop workflow
 
-## Example flow
+The desktop **Artifacts** screen provides a native file picker for dataset/model/checkpoint files, local chunk staging, content hashing, an artifact catalog and publish/sync actions. The agent transfer client uses the approved member identity and pinned TLS connection. Chunk and whole-file hashes are verified before a transfer is considered complete.
 
-The following is protocol-level pseudocode; callers must use the membership certificate and the controller's pinned certificate identity through the bundled agent, not disable TLS checks.
+The current UI reports local staging/transfer activity as part of the selected action. The protocol supports idempotent retries of already accepted chunks. This is not yet a dedicated transfer-manager experience with a durable queue, pause/resume controls across app restarts, throughput history or per-node transfer benchmarks.
 
-```text
-1. Compute whole-file SHA-256 and each 1 MiB chunk SHA-256.
-2. POST /v1/controller/artifacts with the manifest JSON.
-3. PUT /v1/controller/artifacts/{sha256}/chunks/0 with raw bytes.
-4. Repeat PUT for every remaining chunk.
-5. POST /v1/controller/artifacts/{sha256}/complete.
-6. A reader GETs the visible manifest and downloads chunks.
-7. Reader verifies every chunk and the full-file SHA-256 again.
-```
+## Retry and integrity flow
 
-## Implemented versus still outstanding
+A client computes the manifest locally, creates it, PUTs each chunk using its exact `Content-Length`, then calls `complete`. A client recovering from a network interruption can submit the same manifest and repeat accepted chunks: exact retries succeed, conflicting retries fail. Readers fetch a visible manifest and each finalized chunk, then verify each chunk and the full-file SHA-256 again.
 
-Implemented in this milestone: private content-addressed store, manifest validation, fixed chunk sizing, per-chunk and full-file verification, quota enforcement, owner-only writes/deletes, private/cluster visibility, idempotent retries, mTLS peer routes and automated store/endpoint tests.
+Protocol-level retry support must not be confused with a user-facing durable resume manager. After controller restore, the `.hcbak` control-plane backup does not contain artifact bytes; those files must be re-synced from an approved member and verified again.
 
-Not yet implemented: desktop UI for picking files and showing progress, the bundled agent's automatic upload/download client, transfer resume UI, storage cleanup settings, a controller-side model registry, or distributed LLM training. The next integration step is to connect the desktop file picker to local staging and have the node agent move verified chunks over its pinned mTLS client. Training must not consume a model artifact until transfer verification succeeds.
+## Implemented versus outstanding
+
+Implemented:
+
+- Private content-addressed store, manifest validation and fixed chunk sizing.
+- Per-chunk and full-file SHA-256 verification.
+- Quota enforcement, owner-only writes/deletes and private/cluster visibility.
+- Idempotent chunk retries and mTLS peer endpoints.
+- Automated store and endpoint tests.
+- Desktop native file picker, local staging progress, artifact catalog, publish and sync actions.
+
+Still outstanding:
+
+- A dedicated remote-transfer manager with durable progress, explicit pause/resume and retry controls.
+- Transfer throughput benchmarks across Ethernet and Wi-Fi, including interruption/recovery measurements.
+- User-configurable artifact cleanup and quota-management controls.
+- A controller-side model/dataset registry that validates training manifests and artifact relationships.
+- Automatic post-restore re-sync orchestration and end-to-end evidence that every required artifact is present and verified.
+- Binding verified dataset/model/tokenizer artifacts to a distributed Transformer runner.
+
+The next training milestone must consume only verified, allow-listed artifacts. It must never load arbitrary pickled Python objects or execute uploaded files.

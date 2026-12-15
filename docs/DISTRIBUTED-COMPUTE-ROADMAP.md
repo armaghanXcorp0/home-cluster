@@ -61,12 +61,15 @@ The policy's memory value is both a bounded task-admission estimate and an OS pr
 
 ## Next implementation priorities
 
-1. Complete physical Pop!_OS and Windows acceptance for pairing, OS CPU/RAM ceilings, multi-rank automatic training, pause/resume, cancellation, sleep/resume and controller/worker restart.
-2. Benchmark CPU scaling over Ethernet and Wi-Fi; report per-node CPU, RAM, task time, network traffic and throughput without pooling memory. The new Transformer benchmark currently measures one local computer only.
-3. Use the local GPU smoke test and Transformer benchmark on each exact device. Add per-node compatibility policy and a real GPU worker executor only for successfully qualified devices. The reported Radeon RX 5500 XT must remain unavailable for ROCm worker scheduling unless an exact supported runtime and physical test pass.
-4. Encrypted controller control-plane backup/restore is implemented with wrong-password/tamper rejection, temporary-state validation, protected file creation and no-overwrite restore tests. Remaining: artifact-byte re-sync verification and physical end-to-end recovery testing.
-5. Implement the fixed, versioned distributed PyTorch/Transformer runner over the authenticated mTLS relay. Independently verify worker tensor contributions and add exact run/model/dataset/version bindings. Model/tensor parallelism remains a separate milestone requiring actual parameter/layer sharding and encrypted activation exchange, with proof that a model larger than one node's memory trains correctly.
-
+1. Complete physical Pop!_OS and Windows acceptance for the existing pairing, OS CPU/RAM limits, cancellation, multi-rank automatic TinyByteLM training, pause/resume, worker/controller restart and artifact re-sync workflows. Record only measured evidence.
+2. Build the missing semantic data pipeline: explicit document metadata, deterministic train/validation split, pinned subword tokenizer, tokenized shard format and content-addressed manifests.
+3. Implement a fixed, versioned distributed PyTorch/Transformer CPU runner over the authenticated mTLS relay. Bind every result to run, global step, rank, model digest, dataset/tokenizer digest, tensor schema and sample count; reject stale, duplicate, oversized and non-finite contributions.
+4. Add a GPU executor only after the same runner is correct on CPU. Implement exact per-node CUDA/ROCm/DirectML compatibility checks, explicit VRAM budgets and unsupported-device rejection. Local smoke-test success must not automatically enable cluster scheduling.
+5. Implement real model/tensor parallelism separately: parameter/layer sharding, encrypted activation exchange, distributed optimizer state and checkpoint resharding. Prove correctness for a model larger than any one participating node's available memory.
+6. Improve scheduler placement/observability with capability-aware decisions, per-node progress, idempotent retries, formal audit history and thermal/memory/VRAM admission.
+7. Complete durable artifact transfer management, including pause/resume across app restarts, throughput/interruption benchmarks, cleanup controls and verified re-sync after controller restore.
+8. Benchmark single-node, multi-node CPU and each individually supported GPU over Ethernet and Wi-Fi. Publish step time/tokens per second, traffic, per-node CPU/RAM/VRAM and scaling efficiency.
+9. Treat iOS/mobile compute as a separate scope decision. It is not part of the current Linux/Windows app.
 
 ## Encrypted controller backup and recovery
 
