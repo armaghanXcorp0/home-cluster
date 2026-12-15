@@ -230,13 +230,6 @@ func Probe(ctx context.Context) Result {
 	result.CUDAAvailable = report.CUDAAvailable
 	result.DirectMLAvailable = report.DirectMLAvailable
 	result.Devices = report.Devices
-	result.GPUExecutionTested = report.CUDAExecutionTested || report.DirectMLExecutionTested
-	if report.CUDAExecutionTested {
-		result.GPUExecutionBackend = "rocm"
-		if report.CUDAVersion != "" { result.GPUExecutionBackend = "cuda" }
-	} else if report.DirectMLExecutionTested {
-		result.GPUExecutionBackend = "directml"
-	}
 
 	if !report.PyTorchAvailable {
 		result.Status = "python-only"
@@ -258,30 +251,46 @@ func Probe(ctx context.Context) Result {
 		}
 		result.Status = "pytorch-distributed"
 	}
-	if report.CUDAExecutionTested {
-		result.Status = "pytorch-gpu"
-		result.GPUTraining = "local-only"
-		result.Notes = append(result.Notes, "A fixed GPU forward/backward smoke test passed. Distributed GPU execution is not qualified.")
-	} else if report.DirectMLExecutionTested {
-		result.Status = "pytorch-gpu-local-only"
-		result.GPUTraining = "local-only"
-		result.Notes = append(result.Notes, "A fixed DirectML forward/backward smoke test passed. DirectML is local-only and is not treated as a distributed GPU backend.")
-	} else if report.CUDAAvailable && (report.CUDAVersion != "" || report.ROCmVersion != "") {
-		result.Status = "pytorch-gpu"
-		result.GPUTraining = "detected-unverified"
-		result.Notes = append(result.Notes, "A CUDA/ROCm runtime was detected, but the fixed forward/backward smoke test did not pass: "+report.CUDAExecutionError)
-	} else if report.DirectMLAvailable {
-		result.Status = "pytorch-gpu-local-only"
-		result.GPUTraining = "detected-unverified"
-		result.Notes = append(result.Notes, "DirectML was detected, but the fixed forward/backward smoke test did not pass: "+report.DirectMLExecutionError)
-	} else {
-		result.Notes = append(result.Notes, "No usable PyTorch CUDA/ROCm or DirectML device was detected; CPU remains the only candidate.")
-	}
+	applyGPUReadiness(&result, report)
 	if !report.DistributedAvailable || !report.GlooAvailable {
 		result.Notes = append(result.Notes, "A CPU distributed backend (Gloo) is not available in this PyTorch build.")
 	}
 
 	return result
+}
+
+func applyGPUReadiness(result *Result, report pythonReport) {
+	result.GPUExecutionTested = report.CUDAExecutionTested || report.DirectMLExecutionTested
+	if report.CUDAExecutionTested {
+		result.GPUExecutionBackend = "rocm"
+		if report.CUDAVersion != "" {
+			result.GPUExecutionBackend = "cuda"
+		}
+		result.Status = "pytorch-gpu"
+		result.GPUTraining = "local-only"
+		result.Notes = append(result.Notes, "A fixed GPU forward/backward smoke test passed. Distributed GPU execution is not qualified.")
+		return
+	}
+	if report.DirectMLExecutionTested {
+		result.GPUExecutionBackend = "directml"
+		result.Status = "pytorch-gpu-local-only"
+		result.GPUTraining = "local-only"
+		result.Notes = append(result.Notes, "A fixed DirectML forward/backward smoke test passed. DirectML is local-only and is not treated as a distributed GPU backend.")
+		return
+	}
+	if report.CUDAAvailable && (report.CUDAVersion != "" || report.ROCmVersion != "") {
+		result.Status = "pytorch-gpu"
+		result.GPUTraining = "detected-unverified"
+		result.Notes = append(result.Notes, "A CUDA/ROCm runtime was detected, but the fixed forward/backward smoke test did not pass: "+report.CUDAExecutionError)
+		return
+	}
+	if report.DirectMLAvailable {
+		result.Status = "pytorch-gpu-local-only"
+		result.GPUTraining = "detected-unverified"
+		result.Notes = append(result.Notes, "DirectML was detected, but the fixed forward/backward smoke test did not pass: "+report.DirectMLExecutionError)
+		return
+	}
+	result.Notes = append(result.Notes, "No usable PyTorch CUDA/ROCm or DirectML device was detected; CPU remains the only candidate.")
 }
 
 func probeCandidates(
