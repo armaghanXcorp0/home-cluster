@@ -21,6 +21,8 @@ type Device struct {
 	Name string `json:"name"`
 	Backend string `json:"backend"`
 	MemoryBytes uint64 `json:"memory_bytes,omitempty"`
+	ExecutionTested bool `json:"execution_tested"`
+	ExecutionError string `json:"execution_error,omitempty"`
 }
 
 type Result struct {
@@ -36,6 +38,8 @@ type Result struct {
 	ROCmVersion string `json:"rocm_version,omitempty"`
 	CUDAAvailable bool `json:"cuda_available"`
 	DirectMLAvailable bool `json:"directml_available"`
+	GPUExecutionTested bool `json:"gpu_execution_tested"`
+	GPUExecutionBackend string `json:"gpu_execution_backend,omitempty"`
 	Devices []Device `json:"devices,omitempty"`
 	CPUTraining string `json:"cpu_training"`
 	GPUTraining string `json:"gpu_training"`
@@ -57,6 +61,10 @@ type pythonReport struct {
 	CUDAAvailable bool `json:"cuda_available"`
 	Devices []Device `json:"devices,omitempty"`
 	DirectMLAvailable bool `json:"directml_available"`
+	CUDAExecutionTested bool `json:"cuda_execution_tested"`
+	CUDAExecutionError string `json:"cuda_execution_error,omitempty"`
+	DirectMLExecutionTested bool `json:"directml_execution_tested"`
+	DirectMLExecutionError string `json:"directml_execution_error,omitempty"`
 }
 
 type lookupFunc func(string) (string, error)
@@ -74,6 +82,8 @@ r = {
     "cuda_available": False,
     "directml_available": False,
     "devices": [],
+    "cuda_execution_tested": False,
+    "directml_execution_tested": False,
 }
 try:
     import torch
@@ -87,11 +97,31 @@ try:
             for index in range(min(int(torch.cuda.device_count()), 16)):
                 try:
                     props = torch.cuda.get_device_properties(index)
+                    device = torch.device("cuda:" + str(index))
+                    tested = False
+                    error = ""
+                    try:
+                        sample = torch.randn((8, 32), device=device, requires_grad=True)
+                        layer = torch.nn.Linear(32, 16).to(device)
+                        loss = layer(sample).square().mean()
+                        loss.backward()
+                        if sample.grad is None or not bool(torch.isfinite(sample.grad).all().item()):
+                            raise RuntimeError("non-finite or missing gradient")
+                        torch.cuda.synchronize(device)
+                        tested = True
+                    except Exception as exc:
+                        error = (type(exc).__name__ + ": " + str(exc))[:300]
                     r["devices"].append({
                         "name": str(props.name)[:160],
                         "backend": "rocm" if torch.version.hip else ("cuda" if torch.version.cuda else "unknown"),
                         "memory_bytes": int(getattr(props, "total_memory", 0) or 0),
+                        "execution_tested": tested,
+                        "execution_error": error,
                     })
+                    if index == 0:
+                        r["cuda_execution_tested"] = tested
+                        if error:
+                            r["cuda_execution_error"] = error
                 except Exception:
                     continue
     except Exception:
@@ -109,17 +139,35 @@ except Exception as exc:
 try:
     import torch_directml
     r["directml_available"] = True
-    if not r["devices"]:
-        try:
-            count = min(int(torch_directml.device_count()), 16)
-            for index in range(count):
-                r["devices"].append({
-                    "name": "DirectML adapter " + str(index),
-                    "backend": "directml",
-                    "memory_bytes": 0,
-                })
-        except Exception:
-            pass
+    try:
+        count = min(int(torch_directml.device_count()), 16)
+        for index in range(count):
+            tested = False
+            error = ""
+            try:
+                device = torch_directml.device(index)
+                sample = torch.randn((8, 32), device=device, requires_grad=True)
+                layer = torch.nn.Linear(32, 16).to(device)
+                loss = layer(sample).square().mean()
+                loss.backward()
+                if sample.grad is None or not bool(torch.isfinite(sample.grad).all().item()):
+                    raise RuntimeError("non-finite or missing gradient")
+                tested = True
+            except Exception as exc:
+                error = (type(exc).__name__ + ": " + str(exc))[:300]
+            r["devices"].append({
+                "name": "DirectML adapter " + str(index),
+                "backend": "directml",
+                "memory_bytes": 0,
+                "execution_tested": tested,
+                "execution_error": error,
+            })
+            if index == 0:
+                r["directml_execution_tested"] = tested
+                if error:
+                    r["directml_execution_error"] = error
+    except Exception as exc:
+        r["directml_execution_error"] = (type(exc).__name__ + ": " + str(exc))[:300]
 except Exception:
     pass
 
@@ -182,6 +230,13 @@ func Probe(ctx context.Context) Result {
 	result.CUDAAvailable = report.CUDAAvailable
 	result.DirectMLAvailable = report.DirectMLAvailable
 	result.Devices = report.Devices
+	result.GPUExecutionTested = report.CUDAExecutionTested || report.DirectMLExecutionTested
+	if report.CUDAExecutionTested {
+		result.GPUExecutionBackend = "rocm"
+		if report.CUDAVersion != "" { result.GPUExecutionBackend = "cuda" }
+	} else if report.DirectMLExecutionTested {
+		result.GPUExecutionBackend = "directml"
+	}
 
 	if !report.PyTorchAvailable {
 		result.Status = "python-only"
@@ -204,15 +259,23 @@ func Probe(ctx context.Context) Result {
 		result.Status = "pytorch-distributed"
 	}
 	if report.CUDAAvailable && (report.CUDAVersion != "" || report.ROCmVersion != "") {
-		result.GPUTraining = "local-only"
-		if runtime.GOOS == "windows" {
-			result.Notes = append(result.Notes, "GPU runtime detected locally. Distributed training compatibility and device communication still require qualification.")
-		}
 		result.Status = "pytorch-gpu"
+		if report.CUDAExecutionTested {
+			result.GPUTraining = "local-only"
+			result.Notes = append(result.Notes, "A fixed GPU forward/backward smoke test passed. Distributed GPU execution is not qualified.")
+		} else {
+			result.GPUTraining = "detected-unverified"
+			result.Notes = append(result.Notes, "A CUDA/ROCm runtime was detected, but the fixed forward/backward smoke test did not pass: "+report.CUDAExecutionError)
+		}
 	} else if report.DirectMLAvailable {
-		result.GPUTraining = "local-only"
-		result.Notes = append(result.Notes, "DirectML adapter detected. It is not treated as a distributed GPU backend.")
 		result.Status = "pytorch-gpu-local-only"
+		if report.DirectMLExecutionTested {
+			result.GPUTraining = "local-only"
+			result.Notes = append(result.Notes, "A fixed DirectML forward/backward smoke test passed. DirectML is local-only and is not treated as a distributed GPU backend.")
+		} else {
+			result.GPUTraining = "detected-unverified"
+			result.Notes = append(result.Notes, "DirectML was detected, but the fixed forward/backward smoke test did not pass: "+report.DirectMLExecutionError)
+		}
 	} else {
 		result.Notes = append(result.Notes, "No usable PyTorch CUDA/ROCm or DirectML device was detected; CPU remains the only candidate.")
 	}
