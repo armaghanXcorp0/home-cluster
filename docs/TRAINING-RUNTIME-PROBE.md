@@ -1,44 +1,61 @@
-# Training runtime capability probe
+# Training runtime and local GPU qualification
 
-The Workloads screen includes a **Training runtime readiness** panel. It asks the local Go agent to inspect the machine's existing Python 3/PyTorch installation.
+The Workloads screen contains two separate, user-triggered local diagnostics: **Training runtime readiness** and the **Transformer benchmark**. Neither diagnostic installs runtimes, accesses the user's training corpus or adds the local machine to a distributed GPU worker pool.
 
-## What is checked
+## Runtime readiness probe
 
-- Python 3 executable and version.
-- Whether PyTorch can be imported and its version.
-- Whether `torch.distributed` is present.
-- Whether Gloo (CPU collective backend) and NCCL are present in that PyTorch build.
-- Whether PyTorch reports a usable CUDA/ROCm device and the compiled CUDA/ROCm runtime version.
-- Whether `torch-directml` can be imported for local DirectML availability.
-- Available GPU device names and reported VRAM, where the framework exposes those values.
+The probe asks the local Go agent to inspect the Python 3 interpreter already available on PATH. It reports:
 
-The probe has a 20-second execution limit, a 16 KiB output limit, and a bounded device list. It runs a fixed built-in inspection snippet; it does not execute uploaded scripts, install Python packages, download a model or start a training workload.
+- Python executable/version and whether PyTorch imports.
+- PyTorch version and presence of `torch.distributed`.
+- Gloo and NCCL availability in that installed build.
+- PyTorch CUDA/ROCm device and runtime information when exposed.
+- Local `torch-directml` availability and enumerated DirectML adapters, where supported.
+- Device names and VRAM information when the framework exposes those values.
 
-## How to interpret the results
+The inspection has a 20-second execution limit, a 16 KiB output limit and a bounded device list. It executes a fixed built-in snippet; it does not install packages, download models, execute uploaded code, launch training or expose collective ports.
+
+## Real local tensor smoke test
+
+For detected accelerator adapters, the runtime readiness path attempts a small fixed forward/backward tensor operation. A device is reported as locally verified only when the operation succeeds. An adapter that is merely enumerated, or whose operation fails, remains detected/unverified. This check is per local device and is not a scheduler capability or proof of cross-node compatibility.
+
+## Local Transformer benchmark
+
+The Workloads screen can run a fixed, built-in, two-layer decoder-style PyTorch Transformer benchmark using generated synthetic token IDs. It provides Automatic, CPU-only and GPU-only selection. Automatic may fall back to CPU with an explicit reason; GPU-only must not silently fall back.
+
+The benchmark performs one warm-up update and 1–20 measured optimizer steps, caps CPU threads at two and has a 45-second execution deadline. It reports the backend/device actually used, PyTorch version, elapsed time, step/token throughput, final loss and CUDA/ROCm peak memory when available. It does not load a user model, read a dataset, execute user Python, download a checkpoint or save a trained model.
+
+## Interpretation
 
 | Result | Meaning |
 |---|---|
 | Python not found | No Python 3 executable was found on PATH. |
 | Python only | Python 3 exists, but PyTorch is not importable in that interpreter. |
-| PyTorch CPU | PyTorch imports, but its Gloo distributed backend was not detected. |
-| Gloo available | CPU distributed backend is present. Linux is shown as a candidate; Windows is explicitly shown as experimental. |
-| CUDA / ROCm | PyTorch reports a local GPU runtime/device. This does not prove distributed GPU training works across the cluster. |
-| DirectML local | A DirectML adapter is detectable for local use only; the current cluster trainer does not treat it as a distributed backend. |
-
-This is a capability probe, not a training-runtime installer. It only checks the interpreter found on PATH. A future managed environment should install a pinned, verified Python/PyTorch runtime per OS and accelerator family, then run the same probe against that environment.
+| PyTorch CPU | PyTorch imports but no usable distributed backend was reported. |
+| Gloo available | The local PyTorch build reports Gloo; it does not prove HomeCluster's two-node runner works |
+| CUDA / ROCm detected | The local framework reports an accelerator; the device must still pass the real tensor smoke test |
+| DirectML detected | A local DirectML adapter is exposed; this is not a HomeCluster distributed backend |
+| Local benchmark passed | The fixed synthetic benchmark ran on the reported local backend; it says nothing about multi-node scaling |
 
 ## Security boundary
 
-PyTorch distributed primitives do not provide peer authentication or message encryption by default. The probe does not open Gloo, NCCL, TCPStore or RPC ports. HomeCluster's training design requires authenticated encrypted node communication; never expose PyTorch collective ports to a LAN or internet.
+PyTorch distributed primitives do not provide peer authentication or message encryption by default. HomeCluster does not expose Gloo, NCCL, TCPStore or RPC ports. Any future distributed runner must carry bounded, versioned tasks and tensor payloads through authenticated, encrypted HomeCluster transport; raw collective ports must not be opened on the LAN or internet.
 
 References:
 - [PyTorch distributed documentation](https://docs.pytorch.org/docs/stable/distributed.html)
 - [PyTorch security guidance for distributed features](https://github.com/pytorch/pytorch/blob/main/SECURITY.md#using-distributed-features)
 - [AMD Radeon/ROCm compatibility matrix for Windows](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/compatibility/compatibilityrad/windows/windows_compatibility.html)
+- [Microsoft PyTorch DirectML setup](https://learn.microsoft.com/en-us/windows/ai/directml/pytorch-windows)
+- [DirectML project status](https://github.com/microsoft/DirectML)
 
-## Remaining qualification
+## Qualification still required
 
-- Framework/device readiness must be checked on the actual Pop!_OS and Windows computers.
-- A detected NVIDIA/AMD/DirectML device must pass a real tensor operation and memory pressure test before being enabled for training.
-- Gloo support on Windows remains experimental until the HomeCluster two-node acceptance suite passes.
-- An installed PyTorch package may not support the particular detected GPU. Model/vendor detection alone is not a compatibility decision.
+- Run the probe and benchmark on each real Pop!_OS and Windows device and retain the redacted report.
+- Compare the reported device/VRAM against OS/vendor tools; never infer a missing value.
+- Test sustained memory pressure and confirm the selected device remains stable.
+- Verify that a reported backend supports the exact workload before enabling any scheduler route.
+- Keep Windows Gloo and DirectML experimental until the exact target machine and worker path pass an integration suite.
+- Do not assume that the reported Radeon RX 5500 XT supports the Windows ROCm runtime merely because its model is detected.
+- Complete the physical two-computer acceptance checklist before treating the cluster as production-ready.
+
+See [TRANSFORMER-GPU-QUALIFICATION.md](TRANSFORMER-GPU-QUALIFICATION.md), [the physical acceptance report](PHYSICAL-ACCEPTANCE-REPORT.md) and [the training engine design](DISTRIBUTED-TRAINING-ENGINE-DESIGN.md).
