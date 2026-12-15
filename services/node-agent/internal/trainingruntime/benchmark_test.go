@@ -1,0 +1,72 @@
+package trainingruntime
+
+import (
+	"math"
+	"strings"
+	"testing"
+)
+
+func TestValidateBenchmarkRequest(t *testing.T) {
+	tests := []struct {
+		name    string
+		backend string
+		steps   int
+		wantErr bool
+	}{
+		{name: "auto default", backend: "auto", steps: 3},
+		{name: "cpu", backend: "cpu", steps: 1},
+		{name: "gpu", backend: "gpu", steps: 20},
+		{name: "case and whitespace", backend: " GPU ", steps: 2},
+		{name: "unknown backend", backend: "cuda", steps: 2, wantErr: true},
+		{name: "empty backend", backend: "", steps: 2, wantErr: true},
+		{name: "zero steps", backend: "auto", steps: 0, wantErr: true},
+		{name: "too many steps", backend: "auto", steps: 21, wantErr: true},
+		{name: "negative steps", backend: "cpu", steps: -1, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateBenchmarkRequest(test.backend, test.steps)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("validateBenchmarkRequest(%q, %d) error = %v, wantErr %v",
+					test.backend, test.steps, err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestBenchmarkPythonProgramIsFixedAndBounded(t *testing.T) {
+	for _, required := range []string{
+		"class TinyTransformer",
+		"class DecoderBlock",
+		"MultiheadAttention",
+		"loss.backward()",
+		"optimizer.step()",
+		"steps > 20",
+		"requested == \"gpu\"",
+	} {
+		if !strings.Contains(transformerBenchmark, required) {
+			t.Fatalf("fixed benchmark is missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{
+		"exec(",
+		"eval(",
+		"pickle.load",
+		"torch.load",
+		"requests.get",
+		"urllib.request",
+	} {
+		if strings.Contains(transformerBenchmark, forbidden) {
+			t.Fatalf("fixed benchmark unexpectedly contains %q", forbidden)
+		}
+	}
+}
+
+func TestFiniteRejectsNaNAndInfinity(t *testing.T) {
+	if !finite(0) || !finite(1.25) {
+		t.Fatal("finite values were rejected")
+	}
+	if finite(math.NaN()) || finite(math.Inf(1)) || finite(math.Inf(-1)) {
+		t.Fatal("non-finite values were accepted")
+	}
+}
