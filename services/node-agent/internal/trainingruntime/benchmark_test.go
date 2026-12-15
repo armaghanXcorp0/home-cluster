@@ -25,7 +25,7 @@ func TestValidateBenchmarkRequest(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := validateBenchmarkRequest(test.backend, test.steps)
+			err := ValidateBenchmarkRequest(test.backend, test.steps)
 			if (err != nil) != test.wantErr {
 				t.Fatalf("validateBenchmarkRequest(%q, %d) error = %v, wantErr %v",
 					test.backend, test.steps, err, test.wantErr)
